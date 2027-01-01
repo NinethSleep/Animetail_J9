@@ -25,6 +25,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
 
+      - name: Write optional Google Drive client configuration
+        env:
+          CLIENT_SECRETS_TEXT: ${{ secrets.CLIENT_SECRETS_TEXT }}
+        run: |
+          if [ -n "$CLIENT_SECRETS_TEXT" ]; then
+            printf '%s' "$CLIENT_SECRETS_TEXT" > app/src/main/assets/client_secrets.json
+          fi
+
       - name: Build unsigned release APK
         run: ./gradlew assembleRelease
 
