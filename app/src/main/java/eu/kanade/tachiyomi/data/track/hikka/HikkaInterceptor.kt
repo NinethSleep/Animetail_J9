@@ -2,13 +2,15 @@ package eu.kanade.tachiyomi.data.track.hikka
 
 import eu.kanade.tachiyomi.data.track.hikka.dto.HKAuthTokenInfo
 import eu.kanade.tachiyomi.data.track.hikka.dto.HKOAuth
+import eu.kanade.tachiyomi.network.parseAs
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
 
-class HikkaInterceptor(private val hikka: Hikka) : Interceptor {
-    private val json: Json by injectLazy()
+class HikkaInterceptor(
+    private val hikka: Hikka,
+    private val json: Json,
+) : Interceptor {
     private var oauth: HKOAuth? = hikka.loadOAuth()
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -32,7 +34,9 @@ class HikkaInterceptor(private val hikka: Hikka) : Interceptor {
                 throw Exception("Hikka: Auth token info failed")
             }
 
-            val authTokenInfo = json.decodeFromString<HKAuthTokenInfo>(authTokenInfoResponse.body.string())
+            val authTokenInfo = with(json) {
+                authTokenInfoResponse.parseAs<HKAuthTokenInfo>()
+            }
             setAuth(HKOAuth(currAuth.accessToken, authTokenInfo.expiration, authTokenInfo.created))
         }
 

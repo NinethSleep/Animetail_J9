@@ -14,21 +14,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.AddCircle
 import androidx.compose.material.icons.outlined.RemoveCircle
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
-import androidx.compose.material.icons.rounded.DisabledByDefault
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -63,6 +58,12 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import dev.icerock.moko.resources.StringResource
 import kotlinx.coroutines.delay
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.ArrowDownward
+import mihon.icons.materialsymbols.rounded.ArrowUpward
+import mihon.icons.materialsymbols.rounded.CheckBoxOutlineBlank
+import mihon.icons.materialsymbols.roundedfilled.CheckBox
+import mihon.icons.materialsymbols.roundedfilled.DisabledByDefault
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.core.common.preference.toggle
@@ -127,8 +128,8 @@ fun SortItem(
     onClick: () -> Unit,
 ) {
     val arrowIcon = when (sortDescending) {
-        true -> Icons.Default.ArrowDownward
-        false -> Icons.Default.ArrowUpward
+        true -> MaterialSymbols.Rounded.ArrowDownward
+        false -> MaterialSymbols.Rounded.ArrowUpward
         null -> null
     }
 
@@ -321,7 +322,7 @@ fun SelectItem(
                     vertical = SettingsItemsPaddings.Vertical,
                 ),
             label = { Text(text = label) },
-            value = options[selectedIndex].toString(),
+            value = options.getOrNull(selectedIndex)?.toString().orEmpty(),
             onValueChange = {},
             readOnly = true,
             singleLine = true,
@@ -383,9 +384,9 @@ fun TriStateItem(
 
         Icon(
             imageVector = when (state) {
-                TriState.DISABLED -> Icons.Rounded.CheckBoxOutlineBlank
-                TriState.ENABLED_IS -> Icons.Rounded.CheckBox
-                TriState.ENABLED_NOT -> Icons.Rounded.DisabledByDefault
+                TriState.DISABLED -> MaterialSymbols.Rounded.CheckBoxOutlineBlank
+                TriState.ENABLED_IS -> MaterialSymbols.RoundedFilled.CheckBox
+                TriState.ENABLED_NOT -> MaterialSymbols.RoundedFilled.DisabledByDefault
             },
             contentDescription = null,
             tint = if (!enabled || state == TriState.DISABLED) {
@@ -478,6 +479,10 @@ fun RepeatingIconButton(
         modifier = modifier.pointerInteropFilter {
             pressed = when (it.action) {
                 MotionEvent.ACTION_DOWN -> true
+
+                // A finger never stays completely still
+                MotionEvent.ACTION_MOVE -> pressed
+
                 else -> false
             }
 
@@ -509,33 +514,34 @@ fun OutlinedNumericChooser(
     suffix: String,
     value: Int,
     step: Int,
-    min: Int? = null,
+    min: Int = 0,
     onValueChanged: (Int) -> Unit,
 ) {
-    var currentValue = value
+    // Kept apart from the value so that the field can be emptied to type another number
+    var text by remember { mutableStateOf(value.toString()) }
 
-    val updateValue: (Boolean) -> Unit = {
-        currentValue += if (it) step else -step
-
-        if (min != null) currentValue = if (currentValue < min) min else currentValue
-
-        onValueChanged(currentValue)
+    val changeBy: (Int) -> Unit = { change ->
+        val newValue = (value + change).coerceAtLeast(min)
+        text = newValue.toString()
+        onValueChanged(newValue)
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         RepeatingIconButton(
-            onClick = { updateValue(false) },
+            onClick = { changeBy(-step) },
         ) { Icon(imageVector = Icons.Outlined.RemoveCircle, contentDescription = null) }
 
         OutlinedTextField(
-            value = "%d".format(currentValue),
-            modifier = Modifier.widthIn(min = 140.dp),
+            value = text,
+            modifier = Modifier.weight(1f),
 
-            onValueChange = {
-                // Don't allow multiple decimal points, non-numeric characters, or leading zeros
-                currentValue = it.trim().replace(Regex("[^-\\d.]"), "").toIntOrNull()
-                    ?: currentValue
-                onValueChanged(currentValue)
+            onValueChange = { typed ->
+                val digits = typed.filter(Char::isDigit)
+                val number = if (digits.isEmpty()) min else digits.toIntOrNull()
+                if (number != null) {
+                    text = if (digits.isEmpty()) "" else number.toString()
+                    onValueChanged(number)
+                }
             },
 
             label = { Text(text = label) },
@@ -547,7 +553,7 @@ fun OutlinedNumericChooser(
         )
 
         RepeatingIconButton(
-            onClick = { updateValue(true) },
+            onClick = { changeBy(step) },
         ) { Icon(imageVector = Icons.Outlined.AddCircle, contentDescription = null) }
     }
 }

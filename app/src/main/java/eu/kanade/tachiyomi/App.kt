@@ -19,13 +19,13 @@ import animetail.feature.mpvfiles.MpvConfig
 import aniyomi.core.common.torrent.TorrentPreferences
 import aniyomi.core.common.torrent.TorrentServerApi
 import aniyomi.core.common.torrent.TorrentServerUtils
+import app.cash.sqldelight.async.coroutines.awaitAsList
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
 import coil3.request.crossfade
 import coil3.util.DebugLogger
-import dev.mihon.injekt.patchInjekt
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.createGraphFactory
 import eu.kanade.domain.base.BasePreferences
@@ -89,13 +89,16 @@ import eu.kanade.tachiyomi.crash.CrashActivity
 import eu.kanade.tachiyomi.crash.GlobalExceptionHandler
 import eu.kanade.tachiyomi.data.cache.AnimeBackgroundCache
 import eu.kanade.tachiyomi.data.cache.AnimeCoverCache
-import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.data.cache.MangaCoverCache
 import eu.kanade.tachiyomi.data.coil.AnimeCoverKeyer
 import eu.kanade.tachiyomi.data.coil.AnimeImageFetcher
 import eu.kanade.tachiyomi.data.coil.AnimeKeyer
 import eu.kanade.tachiyomi.data.coil.BufferedSourceFetcher
+import eu.kanade.tachiyomi.data.coil.CoverRequestInterceptor
+import eu.kanade.tachiyomi.data.coil.ExtensionIconFetcher
 import eu.kanade.tachiyomi.data.coil.ImageDecoder
+import eu.kanade.tachiyomi.data.coil.InstalledExtensionIconKeyer
+import eu.kanade.tachiyomi.data.coil.InstalledSourceIconKeyer
 import eu.kanade.tachiyomi.data.coil.MangaCoverFetcher
 import eu.kanade.tachiyomi.data.coil.MangaCoverKeyer
 import eu.kanade.tachiyomi.data.coil.MangaKeyer
@@ -118,6 +121,8 @@ import eu.kanade.tachiyomi.extension.manga.MangaExtensionManager
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
+import eu.kanade.tachiyomi.ui.library.SecretCategoryLock
+import eu.kanade.tachiyomi.ui.player.cast.CastSessionService
 import eu.kanade.tachiyomi.ui.player.settings.AdvancedPlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.AudioPreferences
 import eu.kanade.tachiyomi.ui.player.settings.DecoderPreferences
@@ -126,7 +131,9 @@ import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.LocalHttpServerHolder
+import eu.kanade.tachiyomi.util.system.AuthenticatorUtil
 import eu.kanade.tachiyomi.util.system.DeviceUtil
+import eu.kanade.tachiyomi.util.system.FileLogcatLogger
 import eu.kanade.tachiyomi.util.system.WebViewUtil
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
 import eu.kanade.tachiyomi.util.system.cancelNotification
@@ -140,7 +147,7 @@ import logcat.AndroidLogcatLogger
 import logcat.LogPriority
 import logcat.LogcatLogger
 import mihon.app.di.AppGraph
-import mihon.app.di.injekt.MetroInteropModule
+import mihon.app.di.injekt.MetroInjektRegistrar
 import mihon.core.metro.GraphProvider
 import mihon.core.migration.Migration
 import mihon.core.migration.Migrator
@@ -153,6 +160,7 @@ import org.conscrypt.Conscrypt
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.backup.service.BackupPreferences
 import tachiyomi.domain.category.anime.interactor.CreateAnimeCategoryWithName
@@ -198,6 +206,7 @@ import tachiyomi.domain.entries.anime.interactor.SetAnimeEpisodeFlags
 import tachiyomi.domain.entries.anime.interactor.SetAnimeSeasonFlags
 import tachiyomi.domain.entries.anime.interactor.SetCustomAnimeInfo
 import tachiyomi.domain.entries.anime.interactor.UpdateAnimeNotes
+import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.entries.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.entries.manga.interactor.GetDuplicateLibraryManga
 import tachiyomi.domain.entries.manga.interactor.GetLibraryManga
@@ -211,6 +220,8 @@ import tachiyomi.domain.entries.manga.interactor.ResetMangaViewerFlags
 import tachiyomi.domain.entries.manga.interactor.SetCustomMangaInfo
 import tachiyomi.domain.entries.manga.interactor.SetMangaChapterFlags
 import tachiyomi.domain.entries.manga.interactor.UpdateMangaNotes
+import tachiyomi.domain.entries.manga.model.Manga
+import tachiyomi.domain.entries.manga.repository.MangaRepository
 import tachiyomi.domain.history.anime.interactor.GetAnimeHistory
 import tachiyomi.domain.history.anime.interactor.GetNextEpisodes
 import tachiyomi.domain.history.anime.interactor.RemoveAnimeHistory
@@ -258,6 +269,7 @@ import tachiyomi.domain.track.manga.interactor.InsertMangaTrack
 import tachiyomi.domain.updates.anime.interactor.GetAnimeUpdates
 import tachiyomi.domain.updates.manga.interactor.GetMangaUpdates
 import tachiyomi.i18n.MR
+import tachiyomi.mi.data.AnimeDatabase
 import tachiyomi.presentation.widget.entries.anime.AnimeWidgetManager
 import tachiyomi.presentation.widget.entries.manga.MangaWidgetManager
 import tachiyomi.source.local.image.anime.LocalAnimeBackgroundManager
@@ -265,7 +277,7 @@ import tachiyomi.source.local.image.anime.LocalAnimeCoverManager
 import tachiyomi.source.local.image.anime.LocalEpisodeThumbnailManager
 import tachiyomi.source.local.image.manga.LocalMangaCoverManager
 import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.api.InjektScope
 import java.security.Security
 import eu.kanade.domain.extension.manga.interactor.GetExtensionSources as GetMangaExtensionSources
 
@@ -293,21 +305,30 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     @Inject lateinit var animeBackgroundCache: AnimeBackgroundCache
 
+    @Inject lateinit var mangaRepository: MangaRepository
+
+    @Inject lateinit var animeDatabase: AnimeDatabase
+
     @Inject lateinit var networkHelper: NetworkHelper
 
     @Inject lateinit var sourceManager: MangaSourceManager
 
     @Inject lateinit var animeSourceManager: AnimeSourceManager
 
+    @Inject lateinit var mangaExtensionManager: MangaExtensionManager
+
+    @Inject lateinit var animeExtensionManager: AnimeExtensionManager
+
     @Inject lateinit var mangaWidgetManager: MangaWidgetManager
 
     @Inject lateinit var animeWidgetManager: AnimeWidgetManager
 
-    @Inject lateinit var injektMetroInteropModule: MetroInteropModule
-
     @Inject lateinit var migrations: Set<Migration>
 
     private val disableIncognitoReceiver = DisableIncognitoReceiver()
+
+    // The first ON_START of the process is the app launch, which "sync on app start" owns.
+    private var hasStartedOnce = false
 
     @SuppressLint("LaunchActivityFromNotification")
     @Suppress("LongMethod")
@@ -321,11 +342,14 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             if (packageName != process) WebView.setDataDirectorySuffix(process)
         }
 
-        setupInjekt(graph)
+        Injekt = InjektScope(MetroInjektRegistrar(application = this, graphProvider = this))
         graph.inject(this)
-        Injekt.importModule(injektMetroInteropModule)
+        Anime.getCustomAnimeInfo = graph.getCustomAnimeInfo
+        Manga.getCustomMangaInfo = graph.getCustomMangaInfo
 
-        GlobalExceptionHandler.initialize(applicationContext, CrashActivity::class.java)
+        // The crash screen runs in its own process. If that one fails too, reopening it would never end.
+        val isMainProcess = isMainProcess()
+        if (isMainProcess) GlobalExceptionHandler.initialize(applicationContext, CrashActivity::class.java)
 
         // TLS 1.3 support for Android < 10
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -367,7 +391,24 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             }
             .launchIn(ProcessLifecycleOwner.get().lifecycleScope)
 
+        // Casting notification and lock-screen controls for direct cast sessions, which outlive the player
+        CastSessionService.followSessions(this, graph.directCastController, scope)
+
         setAppCompatDelegateThemeMode(uiPreferences.themeMode.get())
+
+        if (!LogcatLogger.isInstalled) {
+            val minLogPriority = when {
+                networkPreferences.verboseLogging().get() -> LogPriority.VERBOSE
+                BuildConfig.DEBUG -> LogPriority.DEBUG
+                else -> LogPriority.INFO
+            }
+            LogcatLogger.install()
+            LogcatLogger.loggers += AndroidLogcatLogger(minLogPriority)
+            LogcatLogger.loggers += FileLogcatLogger(FileLogcatLogger.currentFile(this), minLogPriority)
+        }
+
+        // WorkManager only exists in the main process, and the rest of the background work belongs there too.
+        if (!isMainProcess) return
 
         // Updates widget update
         with(mangaWidgetManager) {
@@ -377,234 +418,26 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             init(scope)
         }
 
-        if (!LogcatLogger.isInstalled) {
-            val minLogPriority = when {
-                networkPreferences.verboseLogging().get() -> LogPriority.VERBOSE
-                BuildConfig.DEBUG -> LogPriority.DEBUG
-                else -> LogPriority.INFO
-            }
-            AndroidLogcatLogger.installOnDebuggableApp(this, minLogPriority)
-        }
-
         initializeMigrator()
+        deleteOrphanedCustomImages()
 
         val syncTriggerOpt = syncPreferences.getSyncTriggerOptions()
         if (syncPreferences.isSyncEnabled() && syncTriggerOpt.syncOnAppStart) {
-            SyncDataJob.startNow(this@App)
+            SyncDataJob.startOnAppOpened(this@App)
         }
     }
 
-    private fun setupInjekt(graph: AppGraph) {
-        patchInjekt()
-        Injekt.addSingleton<Application>(this)
-        Injekt.addSingleton<Context>(this)
-        Injekt.addSingleton<Json>(graph.json)
-
-        Injekt.addSingleton<PreferenceStore>(graph.preferenceStore)
-        Injekt.addSingleton<BasePreferences>(graph.basePreferences)
-        Injekt.addSingleton<UiPreferences>(graph.uiPreferences)
-        Injekt.addSingleton<LibraryPreferences>(graph.libraryPreferences)
-        Injekt.addSingleton<SyncPreferences>(graph.syncPreferences)
-        Injekt.addSingleton<TrackPreferences>(graph.trackPreferences)
-        Injekt.addSingleton<SourcePreferences>(graph.sourcePreferences)
-        Injekt.addSingleton<BackupPreferences>(graph.backupPreferences)
-        Injekt.addSingleton<StoragePreferences>(graph.storagePreferences)
-        Injekt.addSingleton<SecurityPreferences>(graph.securityPreferences)
-        Injekt.addSingleton<PrivacyPreferences>(graph.privacyPreferences)
-        Injekt.addSingleton<DownloadPreferences>(graph.downloadPreferences)
-        Injekt.addSingleton<ConnectionsPreferences>(graph.connectionsPreferences)
-        Injekt.addSingleton<PlayerPreferences>(graph.playerPreferences)
-        Injekt.addSingleton<GesturePreferences>(graph.gesturePreferences)
-        Injekt.addSingleton<AdvancedPlayerPreferences>(graph.advancedPlayerPreferences)
-        Injekt.addSingleton<DecoderPreferences>(graph.decoderPreferences)
-        Injekt.addSingleton<AudioPreferences>(graph.audioPreferences)
-        Injekt.addSingleton<SubtitlePreferences>(graph.subtitlePreferences)
-        Injekt.addSingleton<TorrentPreferences>(graph.torrentPreferences)
-        Injekt.addSingleton<ReaderPreferences>(graph.readerPreferences)
-        Injekt.addSingleton<NetworkPreferences>(graph.networkPreferences)
-        Injekt.addSingleton<StorageManager>(graph.storageManager)
-        Injekt.addSingleton<LocalHttpServerHolder>(graph.localHttpServerHolder)
-        Injekt.addSingleton<TorrentServerApi>(graph.torrentServerApi)
-        Injekt.addSingleton<TorrentServerUtils>(graph.torrentServerUtils)
-        Injekt.addSingleton<AnimeDownloadManager>(graph.animeDownloadManager)
-        Injekt.addSingleton<MangaDownloadManager>(graph.mangaDownloadManager)
-        Injekt.addSingleton<AnimeDownloadProvider>(graph.animeDownloadProvider)
-        Injekt.addSingleton<MangaDownloadProvider>(graph.mangaDownloadProvider)
-        Injekt.addSingleton<AnimeDownloadCache>(graph.animeDownloadCache)
-        Injekt.addSingleton<MangaDownloadCache>(graph.mangaDownloadCache)
-        Injekt.addSingleton<AnimeCoverCache>(graph.animeCoverCache)
-        Injekt.addSingleton<MangaCoverCache>(graph.mangaCoverCache)
-        Injekt.addSingleton<AnimeBackgroundCache>(graph.animeBackgroundCache)
-        Injekt.addSingleton<ChapterCache>(graph.chapterCache)
-        Injekt.addSingleton<AnimeSourceManager>(graph.animeSourceManager)
-        Injekt.addSingleton<MangaSourceManager>(graph.mangaSourceManager)
-        Injekt.addSingleton<TrackerManager>(graph.trackerManager)
-        Injekt.addSingleton<ConnectionsManager>(graph.connectionsManager)
-        Injekt.addSingleton<SyncManager>(graph.syncManager)
-        Injekt.addSingleton<AppUpdateChecker>(graph.updateChecker)
-        Injekt.addSingleton<MangaExtensionManager>(graph.mangaExtensionManager)
-        Injekt.addSingleton<AnimeExtensionManager>(graph.animeExtensionManager)
-        Injekt.addSingleton<NetworkHelper>(graph.networkHelper)
-        Injekt.addSingleton<GetEpisode>(graph.getEpisode)
-        Injekt.addSingleton<GetChapter>(graph.getChapter)
-        Injekt.addSingleton<GetAnime>(graph.getAnime)
-        Injekt.addSingleton<GetManga>(graph.getManga)
-        Injekt.addSingleton<GetCustomButtons>(graph.getCustomButtons)
-        Injekt.addSingleton<CreateCustomButton>(graph.createCustomButton)
-        Injekt.addSingleton<DeleteCustomButton>(graph.deleteCustomButton)
-        Injekt.addSingleton<UpdateCustomButton>(graph.updateCustomButton)
-        Injekt.addSingleton<ReorderCustomButton>(graph.reorderCustomButton)
-        Injekt.addSingleton<ToggleFavoriteCustomButton>(graph.toggleFavoriteCustomButton)
-        Injekt.addSingleton<MpvConfig>(graph.mpvConfig)
-        Injekt.addSingleton<GetAnimeHistory>(graph.getAnimeHistory)
-        Injekt.addSingleton<GetMangaHistory>(graph.getMangaHistory)
-        Injekt.addSingleton<GetLibraryAnime>(graph.getLibraryAnime)
-        Injekt.addSingleton<GetLibraryManga>(graph.getLibraryManga)
-        Injekt.addSingleton<NetworkToLocalAnime>(graph.networkToLocalAnime)
-        Injekt.addSingleton<NetworkToLocalManga>(graph.networkToLocalManga)
-        Injekt.addSingleton<GetFeedSavedSearchGlobal>(graph.getFeedSavedSearchGlobal)
-        Injekt.addSingleton<GetFeedSavedSearchBySourceId>(graph.getFeedSavedSearchBySourceId)
-        Injekt.addSingleton<GetSavedSearchGlobalFeed>(graph.getSavedSearchGlobalFeed)
-        Injekt.addSingleton<GetSavedSearchBySourceIdFeed>(graph.getSavedSearchBySourceIdFeed)
-        Injekt.addSingleton<CountFeedSavedSearchGlobal>(graph.countFeedSavedSearchGlobal)
-        Injekt.addSingleton<CountFeedSavedSearchBySourceId>(graph.countFeedSavedSearchBySourceId)
-        Injekt.addSingleton<GetSavedSearchBySourceId>(graph.getSavedSearchBySourceId)
-        Injekt.addSingleton<InsertFeedSavedSearch>(graph.insertFeedSavedSearch)
-        Injekt.addSingleton<DeleteFeedSavedSearchById>(graph.deleteFeedSavedSearchById)
-        Injekt.addSingleton<ReorderFeed>(graph.reorderFeed)
-        Injekt.addSingleton<GetExhSavedSearch>(graph.getExhSavedSearch)
-        Injekt.addSingleton<GetVisibleAnimeCategories>(graph.getVisibleAnimeCategories)
-        Injekt.addSingleton<GetVisibleMangaCategories>(graph.getVisibleMangaCategories)
-        Injekt.addSingleton<GetTracksPerAnime>(graph.getTracksPerAnime)
-        Injekt.addSingleton<GetTracksPerManga>(graph.getTracksPerManga)
-        Injekt.addSingleton<GetNextEpisodes>(graph.getNextEpisodes)
-        Injekt.addSingleton<GetNextChapters>(graph.getNextChapters)
-        Injekt.addSingleton<GetChaptersByMangaId>(graph.getChaptersByMangaId)
-        Injekt.addSingleton<SetSeenStatus>(graph.setSeenStatus)
-        Injekt.addSingleton<SetReadStatus>(graph.setReadStatus)
-        Injekt.addSingleton<UpdateAnime>(graph.updateAnime)
-        Injekt.addSingleton<UpdateManga>(graph.updateManga)
-        Injekt.addSingleton<SetAnimeCategories>(graph.setAnimeCategories)
-        Injekt.addSingleton<SetMangaCategories>(graph.setMangaCategories)
-        Injekt.addSingleton<RemoveAnimeHistory>(graph.removeAnimeHistory)
-        Injekt.addSingleton<RemoveMangaHistory>(graph.removeMangaHistory)
-        Injekt.addSingleton<GetDuplicateLibraryAnime>(graph.getDuplicateLibraryAnime)
-        Injekt.addSingleton<GetDuplicateLibraryManga>(graph.getDuplicateLibraryManga)
-        Injekt.addSingleton<GetMangaTracks>(graph.getMangaTracks)
-        Injekt.addSingleton<GetAnimeTracks>(graph.getAnimeTracks)
-        Injekt.addSingleton<RefreshAnimeTracks>(graph.refreshAnimeTracks)
-        Injekt.addSingleton<RefreshMangaTracks>(graph.refreshMangaTracks)
-
-        Injekt.addSingleton<CreateAnimeCategoryWithName>(graph.createAnimeCategoryWithName)
-        Injekt.addSingleton<DeleteAnimeCategory>(graph.deleteAnimeCategory)
-        Injekt.addSingleton<HideAnimeCategory>(graph.hideAnimeCategory)
-        Injekt.addSingleton<RenameAnimeCategory>(graph.renameAnimeCategory)
-        Injekt.addSingleton<ReorderAnimeCategory>(graph.reorderAnimeCategory)
-        Injekt.addSingleton<SetAnimeDisplayMode>(graph.setAnimeDisplayMode)
-        Injekt.addSingleton<SetSortModeForAnimeCategory>(graph.setSortModeForAnimeCategory)
-
-        Injekt.addSingleton<CreateMangaCategoryWithName>(graph.createMangaCategoryWithName)
-        Injekt.addSingleton<DeleteMangaCategory>(graph.deleteMangaCategory)
-        Injekt.addSingleton<HideMangaCategory>(graph.hideMangaCategory)
-        Injekt.addSingleton<RenameMangaCategory>(graph.renameMangaCategory)
-        Injekt.addSingleton<ReorderMangaCategory>(graph.reorderMangaCategory)
-        Injekt.addSingleton<SetMangaDisplayMode>(graph.setMangaDisplayMode)
-        Injekt.addSingleton<SetSortModeForMangaCategory>(graph.setSortModeForMangaCategory)
-
-        Injekt.addSingleton<TrustMangaExtension>(graph.trustMangaExtension)
-        Injekt.addSingleton<TrustAnimeExtension>(graph.trustAnimeExtension)
-        Injekt.addSingleton<GetMangaFavorites>(graph.getMangaFavorites)
-        Injekt.addSingleton<GetAnimeFavorites>(graph.getAnimeFavorites)
-        Injekt.addSingleton<ResetMangaViewerFlags>(graph.resetMangaViewerFlags)
-        Injekt.addSingleton<ResetAnimeViewerFlags>(graph.resetAnimeViewerFlags)
-        Injekt.addSingleton<ResetMangaCategoryFlags>(graph.resetMangaCategoryFlags)
-        Injekt.addSingleton<ResetAnimeCategoryFlags>(graph.resetAnimeCategoryFlags)
-        Injekt.addSingleton<AddMangaTracks>(graph.addMangaTracks)
-        Injekt.addSingleton<AddAnimeTracks>(graph.addAnimeTracks)
-        Injekt.addSingleton<InsertMangaTrack>(graph.insertMangaTrack)
-        Injekt.addSingleton<InsertAnimeTrack>(graph.insertAnimeTrack)
-        Injekt.addSingleton<DeleteAnimeTrack>(graph.deleteAnimeTrack)
-        Injekt.addSingleton<DeleteMangaTrack>(graph.deleteMangaTrack)
-        Injekt.addSingleton<TrackEpisode>(graph.trackEpisode)
-        Injekt.addSingleton<TrackChapter>(graph.trackChapter)
-        Injekt.addSingleton<SyncEpisodeProgressWithTrack>(graph.syncEpisodeProgressWithTrack)
-        Injekt.addSingleton<SyncChapterProgressWithTrack>(graph.syncChapterProgressWithTrack)
-        Injekt.addSingleton<DelayedMangaTrackingStore>(graph.delayedMangaTrackingStore)
-        Injekt.addSingleton<DelayedAnimeTrackingStore>(graph.delayedAnimeTrackingStore)
-        Injekt.addSingleton<UpsertAnimeHistory>(graph.upsertAnimeHistory)
-        Injekt.addSingleton<UpdateEpisode>(graph.updateEpisode)
-        Injekt.addSingleton<GetEpisodesByAnimeId>(graph.getEpisodesByAnimeId)
-
-        Injekt.addSingleton<UpdateAnimeNotes>(graph.updateAnimeNotes)
-        Injekt.addSingleton<UpdateMangaNotes>(graph.updateMangaNotes)
-        Injekt.addSingleton<GetAnimeByUrlAndSourceId>(graph.getAnimeByUrlAndSourceId)
-        Injekt.addSingleton<GetMangaByUrlAndSourceId>(graph.getMangaByUrlAndSourceId)
-        Injekt.addSingleton<GetEpisodeByUrlAndAnimeId>(graph.getEpisodeByUrlAndAnimeId)
-        Injekt.addSingleton<GetChapterByUrlAndMangaId>(graph.getChapterByUrlAndMangaId)
-        Injekt.addSingleton<UpdateAnimeFromRemote>(graph.updateAnimeFromRemote)
-        Injekt.addSingleton<ImageSaver>(graph.imageSaver)
-        Injekt.addSingleton<SetAnimeViewerFlags>(graph.setAnimeViewerFlags)
-        Injekt.addSingleton<SetMangaViewerFlags>(graph.setMangaViewerFlags)
-        Injekt.addSingleton<SetAnimeEpisodeFlags>(graph.setAnimeEpisodeFlags)
-        Injekt.addSingleton<SetMangaChapterFlags>(graph.setMangaChapterFlags)
-        Injekt.addSingleton<SetAnimeSeasonFlags>(graph.setAnimeSeasonFlags)
-        Injekt.addSingleton<SetCustomAnimeInfo>(graph.setCustomAnimeInfo)
-        Injekt.addSingleton<SetCustomMangaInfo>(graph.setCustomMangaInfo)
-        Injekt.addSingleton<GetCustomAnimeInfo>(graph.getCustomAnimeInfo)
-        Injekt.addSingleton<GetCustomMangaInfo>(graph.getCustomMangaInfo)
-        Injekt.addSingleton<GetAnimeWithEpisodesAndSeasons>(graph.getAnimeWithEpisodesAndSeasons)
-        Injekt.addSingleton<GetMangaWithChapters>(graph.getMangaWithChapters)
-        Injekt.addSingleton<AnimeFetchInterval>(graph.animeFetchInterval)
-        Injekt.addSingleton<MangaFetchInterval>(graph.mangaFetchInterval)
-
-        Injekt.addSingleton<GetExcludedScanlators>(graph.getExcludedScanlators)
-        Injekt.addSingleton<SetExcludedScanlators>(graph.setExcludedScanlators)
-        Injekt.addSingleton<GetAvailableScanlators>(graph.getAvailableScanlators)
-        Injekt.addSingleton<SyncChaptersWithSource>(graph.syncChaptersWithSource)
-        Injekt.addSingleton<SyncEpisodesWithSource>(graph.syncEpisodesWithSource)
-        Injekt.addSingleton<SyncSeasonsWithSource>(graph.syncSeasonsWithSource)
-        Injekt.addSingleton<UpdateChapter>(graph.updateChapter)
-        Injekt.addSingleton<SetAnimeDefaultEpisodeFlags>(graph.setAnimeDefaultEpisodeFlags)
-        Injekt.addSingleton<SetMangaDefaultChapterFlags>(graph.setMangaDefaultChapterFlags)
-        Injekt.addSingleton<SetAnimeDefaultSeasonFlags>(graph.setAnimeDefaultSeasonFlags)
-        Injekt.addSingleton<GetAnimeSeasonsByParentId>(graph.getAnimeSeasonsByParentId)
-        Injekt.addSingleton<GetBookmarkedChaptersByMangaId>(graph.getBookmarkedChaptersByMangaId)
-
-        Injekt.addSingleton<ToggleAnimeSourcePin>(graph.toggleAnimeSourcePin)
-        Injekt.addSingleton<ToggleMangaSourcePin>(graph.toggleMangaSourcePin)
-        Injekt.addSingleton<ToggleAnimeSource>(graph.toggleAnimeSource)
-        Injekt.addSingleton<ToggleMangaSource>(graph.toggleMangaSource)
-        Injekt.addSingleton<ToggleAnimeIncognito>(graph.toggleAnimeIncognito)
-        Injekt.addSingleton<ToggleMangaIncognito>(graph.toggleMangaIncognito)
-        Injekt.addSingleton<GetAnimeSourcesWithFavoriteCount>(graph.getAnimeSourcesWithFavoriteCount)
-        Injekt.addSingleton<GetMangaSourcesWithFavoriteCount>(graph.getMangaSourcesWithFavoriteCount)
-        Injekt.addSingleton<GetAnimeIncognitoState>(graph.getAnimeIncognitoState)
-        Injekt.addSingleton<GetMangaIncognitoState>(graph.getMangaIncognitoState)
-        Injekt.addSingleton<GetLanguagesWithAnimeSources>(graph.getLanguagesWithAnimeSources)
-        Injekt.addSingleton<GetLanguagesWithMangaSources>(graph.getLanguagesWithMangaSources)
-        Injekt.addSingleton<GetEnabledAnimeSources>(graph.getEnabledAnimeSources)
-        Injekt.addSingleton<GetEnabledMangaSources>(graph.getEnabledMangaSources)
-        Injekt.addSingleton<ToggleLanguage>(graph.toggleLanguage)
-        Injekt.addSingleton<SetMigrateSorting>(graph.setMigrateSorting)
-        Injekt.addSingleton<InsertSavedSearch>(graph.insertSavedSearch)
-        Injekt.addSingleton<GetAnimeExtensionSources>(graph.getAnimeExtensionSources)
-        Injekt.addSingleton<GetMangaExtensionSources>(graph.getMangaExtensionSources)
-        Injekt.addSingleton<GetAnimeExtensionsByType>(graph.getAnimeExtensionsByType)
-        Injekt.addSingleton<GetMangaExtensionsByType>(graph.getMangaExtensionsByType)
-        Injekt.addSingleton<GetAnimeExtensionLanguages>(graph.getAnimeExtensionLanguages)
-        Injekt.addSingleton<GetMangaExtensionLanguages>(graph.getMangaExtensionLanguages)
-        Injekt.addSingleton<GetAnimeUpdates>(graph.getAnimeUpdates)
-        Injekt.addSingleton<GetMangaUpdates>(graph.getMangaUpdates)
-        Injekt.addSingleton<GetApplicationRelease>(graph.getApplicationRelease)
-        Injekt.addSingleton<ToggleExcludeFromMangaDataSaver>(graph.toggleExcludeFromMangaDataSaver)
-        Injekt.addSingleton<GetMangaExtensionStoreCountAsFlow>(graph.getMangaExtensionStoreCountAsFlow)
-        Injekt.addSingleton<GetAnimeExtensionStoreCountAsFlow>(graph.getAnimeExtensionStoreCountAsFlow)
-        Injekt.addSingleton<GetMangaExtensionStores>(graph.getMangaExtensionStores)
-        Injekt.addSingleton<GetAnimeExtensionStores>(graph.getAnimeExtensionStores)
-        Injekt.addSingleton<LocalMangaCoverManager>(graph.localMangaCoverManager)
-        Injekt.addSingleton<LocalAnimeCoverManager>(graph.localAnimeCoverManager)
-        Injekt.addSingleton<LocalAnimeBackgroundManager>(graph.localAnimeBackgroundManager)
-        Injekt.addSingleton<LocalEpisodeThumbnailManager>(graph.localEpisodeThumbnailManager)
+    /**
+     * Custom images are removed together with their entries, but the process can die between the two.
+     * Row ids are reused by SQLite, so a leftover file could later show up on an unrelated entry.
+     */
+    private fun deleteOrphanedCustomImages() {
+        ProcessLifecycleOwner.get().lifecycleScope.launchIO {
+            val animeIds: suspend () -> List<Long> = { animeDatabase.animesQueries.getAllAnimeIds().awaitAsList() }
+            animeCoverCache.deleteOrphanedCustomCovers(animeIds)
+            animeBackgroundCache.deleteOrphanedCustomBackgrounds(animeIds)
+            coverCache.deleteOrphanedCustomCovers(mangaRepository::getAllMangaIds)
+        }
     }
 
     private fun initializeMigrator() {
@@ -644,11 +477,25 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                         animeSourceManager,
                     ),
                 )
+                add(ExtensionIconFetcher.ExtensionFactory(context))
+                add(
+                    ExtensionIconFetcher.SourceFactory(
+                        context,
+                        lazy {
+                            mangaExtensionManager
+                        },
+                        lazy { animeExtensionManager },
+                    ),
+                )
                 // Keyer
-                add(AnimeKeyer())
-                add(MangaKeyer())
+                add(AnimeKeyer(animeCoverCache, animeBackgroundCache))
+                add(MangaKeyer(coverCache))
                 add(AnimeCoverKeyer(animeCoverCache))
                 add(MangaCoverKeyer(coverCache))
+                add(InstalledExtensionIconKeyer())
+                add(InstalledSourceIconKeyer())
+                // Interceptor
+                add(CoverRequestInterceptor())
             }
 
             crossfade((300 * this@App.animatorDurationScale).toInt())
@@ -665,9 +512,11 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     override fun onStart(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStart(this)
 
+        val isResume = hasStartedOnce
+        hasStartedOnce = true
         val syncTriggerOpt = syncPreferences.getSyncTriggerOptions()
-        if (syncPreferences.isSyncEnabled() && syncTriggerOpt.syncOnAppResume) {
-            SyncDataJob.startNow(this@App)
+        if (isResume && syncPreferences.isSyncEnabled() && syncTriggerOpt.syncOnAppResume) {
+            SyncDataJob.startOnAppOpened(this@App)
         }
 
         // AM (DISCORD) -->
@@ -677,11 +526,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
     override fun onStop(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStopped(this)
-
-        val syncTriggerOpt = syncPreferences.getSyncTriggerOptions()
-        if (syncPreferences.isSyncEnabled() && syncTriggerOpt.syncOnAppStart) {
-            SyncDataJob.startNow(this@App)
-        }
+        // On older APIs the screen lock prompt is a separate activity, which stops the app
+        if (!AuthenticatorUtil.isAuthenticating) SecretCategoryLock.lock()
 
         // AM (DISCORD) -->
         DiscordRPCService.stop(applicationContext)
@@ -698,6 +544,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             }
 
             if (isChromiumCall) return WebViewUtil.spoofedPackageName(applicationContext)
+
+            // When a page uses BarcodeDetector, WebView checks our Play services version against its own and the
+            // mismatch crashes the app. Play services skips that check for its own package.
+            if (WebViewUtil.isBarcodeDetectionCall(stackTrace)) return WebViewUtil.PLAY_SERVICES_PACKAGE
         } catch (_: Exception) {
         }
 

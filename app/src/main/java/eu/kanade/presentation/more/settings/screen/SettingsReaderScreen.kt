@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerConfig
 import eu.kanade.tachiyomi.util.system.hasDisplayCutout
+import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
@@ -23,9 +24,8 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import java.text.NumberFormat
 
-object SettingsReaderScreen : SearchableSettings {
-
-    private fun readResolve(): Any = SettingsReaderScreen
+@Serializable
+data object SettingsReaderScreen : SearchableSettings {
 
     @ReadOnlyComposable
     @Composable
@@ -43,6 +43,16 @@ object SettingsReaderScreen : SearchableSettings {
                     .associate { it.flagValue to stringResource(it.stringRes) }
                     .toMap(),
                 title = stringResource(MR.strings.pref_viewer_type),
+            ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = readerPref.detectWebtoons,
+                title = stringResource(TLMR.strings.pref_detect_webtoons),
+                subtitle = stringResource(TLMR.strings.pref_detect_webtoons_summary),
+            ),
+            Preference.PreferenceItem.SwitchPreference(
+                preference = readerPref.showAutoScrollBar,
+                title = stringResource(TLMR.strings.pref_show_auto_scroll_bar),
+                subtitle = stringResource(TLMR.strings.pref_show_auto_scroll_bar_summary),
             ),
             Preference.PreferenceItem.ListPreference(
                 preference = readerPref.doubleTapAnimSpeed,
@@ -69,6 +79,11 @@ object SettingsReaderScreen : SearchableSettings {
                 title = stringResource(MR.strings.pref_page_transitions),
             ),
             SY <-- */
+            Preference.PreferenceItem.SwitchPreference(
+                preference = readerPref.loadAheadOnlyOverWifi,
+                title = stringResource(MR.strings.pref_load_ahead_only_over_wifi),
+                subtitle = stringResource(MR.strings.pref_load_ahead_only_over_wifi_summary),
+            ),
             Preference.PreferenceItem.SwitchPreference(
                 preference = readerPref.flashOnPageChange,
                 title = stringResource(MR.strings.pref_flash_page),
@@ -218,15 +233,6 @@ object SettingsReaderScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.preserveReadingPosition,
                     title = stringResource(AYMR.strings.pref_preserve_reading_position),
-                ),
-                Preference.PreferenceItem.SliderPreference(
-                    value = preloadSize,
-                    title = stringResource(TLMR.strings.pref_page_preload_amount),
-                    valueRange = ReaderPreferences.PRELOAD_SIZE_MIN..ReaderPreferences.PRELOAD_SIZE_MAX,
-                    onValueChanged = {
-                        preloadSizePref.set(it)
-                        true
-                    },
                 ),
                 Preference.PreferenceItem.SliderPreference(
                     value = preloadSize,

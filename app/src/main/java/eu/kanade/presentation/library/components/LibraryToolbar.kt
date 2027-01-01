@@ -3,15 +3,15 @@ package eu.kanade.presentation.library.components
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.FlipToBack
-import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -19,6 +19,11 @@ import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.SearchToolbar
+import eu.kanade.tachiyomi.ui.library.secretUnlockTaps
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.FilterList
+import mihon.icons.materialsymbols.rounded.FlipToBack
+import mihon.icons.materialsymbols.rounded.SelectAll
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.components.Pill
@@ -34,14 +39,19 @@ fun LibraryToolbar(
     onClickSelectAll: () -> Unit,
     onClickInvertSelection: () -> Unit,
     onClickFilter: () -> Unit,
+    onClickReshuffle: (() -> Unit)? = null,
+    categoryName: String?,
     onClickRefresh: () -> Unit,
     onClickGlobalUpdate: () -> Unit,
+    onClickCheckEveryEntry: (() -> Unit)?,
     onClickOpenRandomEntry: () -> Unit,
-    onClickSyncNow: () -> Unit,
+    onClickSyncNow: (() -> Unit)?,
+    onClickReindexDownloads: () -> Unit,
     searchQuery: String?,
     onSearchQueryChange: (String?) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
     navigateUp: (() -> Unit)? = null,
+    onSecretUnlock: (() -> Unit)? = null,
 ) = when {
     selectedCount > 0 -> LibrarySelectionToolbar(
         selectedCount = selectedCount,
@@ -56,12 +66,17 @@ fun LibraryToolbar(
         searchQuery = searchQuery,
         onSearchQueryChange = onSearchQueryChange,
         onClickFilter = onClickFilter,
+        categoryName = categoryName,
         onClickRefresh = onClickRefresh,
         onClickGlobalUpdate = onClickGlobalUpdate,
+        onClickCheckEveryEntry = onClickCheckEveryEntry,
         onClickOpenRandomEntry = onClickOpenRandomEntry,
         onClickSyncNow = onClickSyncNow,
+        onClickReindexDownloads = onClickReindexDownloads,
         scrollBehavior = scrollBehavior,
         navigateUp = navigateUp,
+        onSecretUnlock = onSecretUnlock,
+        onClickReshuffle = onClickReshuffle,
     )
 }
 
@@ -72,17 +87,30 @@ private fun LibraryRegularToolbar(
     searchQuery: String?,
     onSearchQueryChange: (String?) -> Unit,
     onClickFilter: () -> Unit,
+    categoryName: String?,
     onClickRefresh: () -> Unit,
     onClickGlobalUpdate: () -> Unit,
+    onClickCheckEveryEntry: (() -> Unit)?,
     onClickOpenRandomEntry: () -> Unit,
-    onClickSyncNow: () -> Unit,
+    onClickSyncNow: (() -> Unit)?,
+    onClickReindexDownloads: () -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
     navigateUp: (() -> Unit)?,
+    onSecretUnlock: (() -> Unit)?,
+    onClickReshuffle: (() -> Unit)?,
 ) {
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
+    val currentOnSecretUnlock by rememberUpdatedState(onSecretUnlock)
     SearchToolbar(
         titleContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = if (onSecretUnlock != null) {
+                    Modifier.secretUnlockTaps { currentOnSecretUnlock?.invoke() }
+                } else {
+                    Modifier
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = title.text,
                     maxLines = 1,
@@ -103,30 +131,30 @@ private fun LibraryRegularToolbar(
         actions = {
             val filterTint = if (hasFilters) MaterialTheme.colorScheme.active else LocalContentColor.current
             AppBarActions(
-                listOf(
+                listOfNotNull(
+                    onClickReshuffle?.let {
+                        AppBar.Action(
+                            title = stringResource(TLMR.strings.action_reshuffle_library),
+                            icon = Icons.Outlined.Shuffle,
+                            onClick = it,
+                        )
+                    },
                     AppBar.Action(
                         title = stringResource(MR.strings.action_filter),
-                        icon = Icons.Outlined.FilterList,
+                        icon = MaterialSymbols.Rounded.FilterList,
                         iconTint = filterTint,
                         onClick = onClickFilter,
                     ),
-                    AppBar.OverflowAction(
-                        title = stringResource(MR.strings.action_update_library),
-                        onClick = onClickGlobalUpdate,
-                    ),
-                    AppBar.OverflowAction(
-                        title = stringResource(MR.strings.action_update_category),
-                        onClick = onClickRefresh,
-                    ),
-                    AppBar.OverflowAction(
-                        title = stringResource(MR.strings.action_open_random_manga),
-                        onClick = onClickOpenRandomEntry,
-                    ),
-                    AppBar.OverflowAction(
-                        title = stringResource(TLMR.strings.sync_library),
-                        onClick = onClickSyncNow,
-                    ),
                 ),
+            )
+            LibraryOverflowMenu(
+                categoryName = categoryName,
+                onUpdateLibrary = onClickGlobalUpdate,
+                onUpdateCategory = onClickRefresh,
+                onCheckEveryEntry = onClickCheckEveryEntry,
+                onSyncLibrary = onClickSyncNow,
+                onReindexDownloads = onClickReindexDownloads,
+                onOpenRandomEntry = onClickOpenRandomEntry,
             )
         },
         scrollBehavior = scrollBehavior,
@@ -148,12 +176,12 @@ private fun LibrarySelectionToolbar(
                 listOf(
                     AppBar.Action(
                         title = stringResource(MR.strings.action_select_all),
-                        icon = Icons.Outlined.SelectAll,
+                        icon = MaterialSymbols.Rounded.SelectAll,
                         onClick = onClickSelectAll,
                     ),
                     AppBar.Action(
                         title = stringResource(MR.strings.action_select_inverse),
-                        icon = Icons.Outlined.FlipToBack,
+                        icon = MaterialSymbols.Rounded.FlipToBack,
                         onClick = onClickInvertSelection,
                     ),
                 ),

@@ -7,6 +7,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -14,6 +15,9 @@ import androidx.work.WorkQuery
 import androidx.work.WorkerParameters
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
+import eu.kanade.tachiyomi.data.library.AutomaticJobTurns
+import eu.kanade.tachiyomi.data.library.LibraryJobProgress
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.isRunning
@@ -35,9 +39,15 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
 
     @Inject private lateinit var notifier: SyncNotifier
 
-    @Suppress("TooGenericExceptionCaught")
+    @Inject private lateinit var libraryJobProgress: LibraryJobProgress
+
+    @Inject private lateinit var jobTurns: AutomaticJobTurns
+
     override suspend fun doWork(): Result {
         graph.inject(this)
+
+        val automatic = tags.contains(TAG_AUTO) || tags.contains(TAG_APP_OPENED)
+        jobTurns.awaitAppLoaded(automatic)
 
         if (tags.contains(TAG_AUTO)) {
             // Find a running manual worker. If exists, try again later
@@ -48,15 +58,28 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
 
         setForegroundSafely()
 
+        return jobTurns.run(automatic) {
+            sync().also {
+                // The sync leaves its result to a restore job, which belongs to the same turn
+                if (automatic) BackupRestoreJob.awaitFinished(context.workManager)
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun sync(): Result {
+        libraryJobProgress.setSyncing(true)
         return try {
             syncManager.syncData()
             Result.success()
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
             notifier.showSyncError(e.message)
-            Result.failure()
+            // A failure would cancel the rest of a chain, and the library update shouldn't depend on the sync server.
+            if (tags.contains(TAG_CHAINED)) Result.success() else Result.failure()
         } finally {
             context.cancelNotification(Notifications.ID_RESTORE_PROGRESS)
+            libraryJobProgress.setSyncing(false)
         }
     }
 
@@ -76,6 +99,15 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
         private const val TAG_JOB = "SyncDataJob"
         private const val TAG_AUTO = "$TAG_JOB:auto"
         const val TAG_MANUAL = "$TAG_JOB:manual"
+        private const val TAG_CHAINED = "$TAG_JOB:chained"
+        private const val TAG_APP_OPENED = "$TAG_JOB:app_opened"
+
+        /** A sync to chain before or after another job, such as a manual library update. */
+        fun chainedRequest(): OneTimeWorkRequest = OneTimeWorkRequestBuilder<SyncDataJob>()
+            .addTag(TAG_JOB)
+            .addTag(TAG_MANUAL)
+            .addTag(TAG_CHAINED)
+            .build()
 
         fun isRunning(context: Context): Boolean {
             return context.workManager.isRunning(TAG_JOB)
@@ -103,7 +135,12 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
             }
         }
 
-        fun startNow(context: Context) {
+        /** Starts the sync set to run when the app opens or comes back, which can wait for other jobs. */
+        fun startOnAppOpened(context: Context) = start(context, TAG_APP_OPENED)
+
+        fun startNow(context: Context) = start(context)
+
+        private fun start(context: Context, vararg extraTags: String) {
             val wm = context.workManager
             if (wm.isRunning(TAG_JOB)) {
                 // Already running either as a scheduled or manual job
@@ -112,6 +149,7 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
             val request = OneTimeWorkRequestBuilder<SyncDataJob>()
                 .addTag(TAG_JOB)
                 .addTag(TAG_MANUAL)
+                .apply { extraTags.forEach(::addTag) }
                 .build()
             context.workManager.enqueueUniqueWork(TAG_MANUAL, ExistingWorkPolicy.KEEP, request)
         }

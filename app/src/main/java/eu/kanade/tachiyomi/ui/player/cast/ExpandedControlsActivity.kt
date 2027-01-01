@@ -20,11 +20,12 @@ import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.ui.player.CastManager
 import eu.kanade.tachiyomi.ui.player.cast.components.ExpandedControllerScreen
-import tachiyomi.core.common.preference.PreferenceStore
-import uy.kohesive.injekt.injectLazy
+import mihon.app.di.appGraph
+import tachiyomi.i18n.tail.TLMR
+import tachiyomi.presentation.core.i18n.stringResource
 
 class ExpandedControlsActivity : ComponentActivity() {
-    private val preferences: PreferenceStore by injectLazy()
+    private val preferences by lazy { applicationContext.appGraph.preferenceStore }
     private val castManager by lazy { CastManager(this, preferences) }
     private val castContext by lazy { CastContext.getSharedInstance(this) }
 
@@ -61,7 +62,7 @@ class ExpandedControlsActivity : ComponentActivity() {
                             IconButton(onClick = { minimizePlayer() }) {
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Minimize",
+                                    contentDescription = stringResource(TLMR.strings.cast_minimize),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                 )
                             }

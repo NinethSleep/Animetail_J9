@@ -5,9 +5,16 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import cafe.adriel.voyager.core.model.StateScreenModel
-import cafe.adriel.voyager.core.model.screenModelScope
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dev.icerock.moko.resources.StringResource
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Assisted
+import dev.zacsweers.metro.AssistedFactory
+import dev.zacsweers.metro.AssistedInject
+import dev.zacsweers.metro.ContributesIntoMap
+import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactory
+import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import eu.kanade.core.preference.asState
 import eu.kanade.domain.entries.anime.model.toDomainAnime
 import eu.kanade.domain.source.anime.interactor.GetExhSavedSearch
@@ -15,15 +22,22 @@ import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.browse.anime.SourceFeedUI
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimeHomeSection
+import eu.kanade.tachiyomi.ui.browse.anime.source.homeSectionsOrEmpty
 import eu.kanade.tachiyomi.ui.browse.feed.MAX_FEED_ITEMS
 import exh.util.nullIfBlank
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -37,6 +51,7 @@ import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.domain.entries.anime.interactor.GetAnime
 import tachiyomi.domain.entries.anime.interactor.NetworkToLocalAnime
+import tachiyomi.domain.entries.anime.model.withSourceCover
 import tachiyomi.domain.source.anime.interactor.CountFeedSavedSearchBySourceId
 import tachiyomi.domain.source.anime.interactor.DeleteFeedSavedSearchById
 import tachiyomi.domain.source.anime.interactor.GetFeedSavedSearchBySourceId
@@ -49,38 +64,51 @@ import tachiyomi.domain.source.anime.model.FeedSavedSearchUpdate
 import tachiyomi.domain.source.anime.model.SavedSearch
 import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.i18n.tail.TLMR
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import xyz.nulldev.ts.api.http.serializer.FilterSerializer
 import java.util.concurrent.Executors
 import tachiyomi.domain.entries.anime.model.Anime as DomainAnime
 
+@AssistedInject
 open class SourceFeedScreenModel(
-    val sourceId: Long,
-    uiPreferences: UiPreferences = Injekt.get(),
-    private val sourceManager: AnimeSourceManager = Injekt.get(),
-    private val getAnime: GetAnime = Injekt.get(),
-    val networkToLocalAnime: NetworkToLocalAnime = Injekt.get(),
-    private val getFeedSavedSearchBySourceId: GetFeedSavedSearchBySourceId = Injekt.get(),
-    private val getSavedSearchBySourceIdFeed: GetSavedSearchBySourceIdFeed = Injekt.get(),
-    private val countFeedSavedSearchBySourceId: CountFeedSavedSearchBySourceId = Injekt.get(),
-    private val insertFeedSavedSearch: InsertFeedSavedSearch = Injekt.get(),
-    private val deleteFeedSavedSearchById: DeleteFeedSavedSearchById = Injekt.get(),
-    private val getExhSavedSearch: GetExhSavedSearch = Injekt.get(),
+    @Assisted val sourceId: Long,
+    uiPreferences: UiPreferences,
+    private val sourceManager: AnimeSourceManager,
+    private val getAnime: GetAnime,
+    val networkToLocalAnime: NetworkToLocalAnime,
+    private val getFeedSavedSearchBySourceId: GetFeedSavedSearchBySourceId,
+    private val getSavedSearchBySourceIdFeed: GetSavedSearchBySourceIdFeed,
+    private val countFeedSavedSearchBySourceId: CountFeedSavedSearchBySourceId,
+    private val insertFeedSavedSearch: InsertFeedSavedSearch,
+    private val deleteFeedSavedSearchById: DeleteFeedSavedSearchById,
+    private val getExhSavedSearch: GetExhSavedSearch,
     // KMK -->
-    private val reorderFeed: ReorderFeed = Injekt.get(),
+    private val reorderFeed: ReorderFeed,
     // KMK <--
-) : StateScreenModel<SourceFeedState>(SourceFeedState()) {
+) : ViewModel() {
+
+    private val mutableState = MutableStateFlow(SourceFeedState())
+    val state: StateFlow<SourceFeedState> = mutableState.asStateFlow()
+
+    @AssistedFactory
+    @ManualViewModelAssistedFactoryKey
+    @ContributesIntoMap(AppScope::class)
+    interface Factory : ManualViewModelAssistedFactory {
+        fun create(sourceId: Long): SourceFeedScreenModel
+    }
 
     var source = sourceManager.getOrStub(sourceId)
 
     private val coroutineDispatcher = Executors.newFixedThreadPool(5).asCoroutineDispatcher()
 
-    val startExpanded by uiPreferences.expandFilters.asState(screenModelScope)
+    private var homeSections: List<AnimeHomeSection>? = null
+
+    private var feedJob: Job? = null
+
+    val startExpanded by uiPreferences.expandFilters.asState(viewModelScope)
 
     init {
         // KMK -->
-        screenModelScope.launch {
+        viewModelScope.launch {
             var retry = 10
             while (source !is AnimeCatalogueSource && retry-- > 0) {
                 // Sometime source is late to load, so we need to wait a bit
@@ -105,7 +133,7 @@ open class SourceFeedScreenModel(
                     }
                     getFeed(items)
                 }
-                .launchIn(screenModelScope)
+                .launchIn(viewModelScope)
         }
     }
 
@@ -129,7 +157,7 @@ open class SourceFeedScreenModel(
     }
 
     fun createFeed(savedSearchId: Long) {
-        screenModelScope.launchNonCancellable {
+        viewModelScope.launchNonCancellable {
             insertFeedSavedSearch.await(
                 FeedSavedSearch(
                     id = -1,
@@ -143,26 +171,26 @@ open class SourceFeedScreenModel(
     }
 
     fun deleteFeed(feed: FeedSavedSearch) {
-        screenModelScope.launchNonCancellable {
+        viewModelScope.launchNonCancellable {
             deleteFeedSavedSearchById.await(feed.id)
         }
     }
 
     // KMK -->
     fun moveUp(feed: FeedSavedSearch) {
-        screenModelScope.launch {
+        viewModelScope.launch {
             reorderFeed.moveUp(feed, false)
         }
     }
 
     fun moveDown(feed: FeedSavedSearch) {
-        screenModelScope.launch {
+        viewModelScope.launch {
             reorderFeed.moveDown(feed, false)
         }
     }
 
     fun sortAlphabetically() {
-        screenModelScope.launchNonCancellable {
+        viewModelScope.launchNonCancellable {
             reorderFeed.sortAlphabetically(
                 state.value.items
                     .filterIsInstance<SourceFeedUI.SourceSavedSearch>()
@@ -194,10 +222,30 @@ open class SourceFeedScreenModel(
                     null
                 },
                 SourceFeedUI.Browse(null),
-            ) + feedSavedSearch
-                .map { SourceFeedUI.SourceSavedSearch(it, savedSearches[it.savedSearch]!!, null) }
+            ) + homeSections(source)
+                .mapIndexed { index, section ->
+                    SourceFeedUI.SourceSection(index, section.name, section.filters, null)
+                } +
+                feedSavedSearch
+                    .map { SourceFeedUI.SourceSavedSearch(it, savedSearches[it.savedSearch]!!, null) }
             )
             .toImmutableList()
+    }
+
+    /**
+     * The rows the source defines, asked once per screen model: it is extension code, so it runs off the main
+     * thread and an extension built against an older API or a failing one just yields no rows.
+     */
+    private suspend fun homeSections(source: AnimeCatalogueSource): List<AnimeHomeSection> {
+        homeSections?.let { return it }
+        return source.homeSectionsOrEmpty().also { homeSections = it }
+    }
+
+    /** Requests every row again, keeping the current results until the new ones arrive or if they fail. */
+    fun refresh() {
+        if (source !is AnimeCatalogueSource) return
+        mutableState.update { it.copy(isRefreshing = true) }
+        getFeed(state.value.items)
     }
 
     /**
@@ -208,15 +256,19 @@ open class SourceFeedScreenModel(
         val source = source
         // KMK <--
         if (source !is AnimeCatalogueSource) return
-        screenModelScope.launch {
+        feedJob?.cancel()
+        feedJob = viewModelScope.launch {
             feedSavedSearch.map { sourceFeed ->
                 async {
+                    var error: Throwable? = null
                     val page = try {
                         withContext(coroutineDispatcher) {
                             when (sourceFeed) {
                                 is SourceFeedUI.Browse -> source.getPopularAnime(1)
 
                                 is SourceFeedUI.Latest -> source.getLatestUpdates(1)
+
+                                is SourceFeedUI.SourceSection -> source.getSearchAnime(1, "", sourceFeed.filters)
 
                                 is SourceFeedUI.SourceSavedSearch -> source.getSearchAnime(
                                     page = 1,
@@ -225,7 +277,10 @@ open class SourceFeedScreenModel(
                                 )
                             }
                         }.animes
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        error = e
                         emptyList()
                     }
 
@@ -237,19 +292,30 @@ open class SourceFeedScreenModel(
                         }
                     }
 
+                    val rowError = error
+                    if (rowError != null && !sourceFeed.results.isNullOrEmpty()) return@async
+
                     mutableState.update { state ->
                         state.copy(
                             items = state.items.map { item ->
                                 if (item.id == sourceFeed.id) sourceFeed.withResults(titles) else item
                             }.toImmutableList(),
+                            errors = if (rowError != null) {
+                                state.errors + (sourceFeed.id to rowError)
+                            } else {
+                                state.errors - sourceFeed.id
+                            },
                         )
                     }
                 }
             }.awaitAll()
+            mutableState.update { it.copy(isRefreshing = false) }
         }
     }
 
     private val filterSerializer = FilterSerializer()
+
+    fun serializeFilters(filters: AnimeFilterList): String = Json.encodeToString(filterSerializer.serialize(filters))
 
     private fun getFilterList(savedSearch: SavedSearch, source: AnimeCatalogueSource): AnimeFilterList {
         val filters = savedSearch.filtersJson ?: return AnimeFilterList()
@@ -269,6 +335,7 @@ open class SourceFeedScreenModel(
             getAnime.subscribe(initialManga.url, initialManga.source)
                 .collectLatest { manga ->
                     value = manga
+                        ?.withSourceCover(initialManga)
                         // KMK -->
                         ?: initialManga
                     // KMK <--
@@ -278,7 +345,7 @@ open class SourceFeedScreenModel(
 
     // KMK -->
     private fun reloadSavedSearches() {
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             val searches = loadSearches()
             mutableState.update { it.copy(savedSearches = searches) }
         }
@@ -295,7 +362,7 @@ open class SourceFeedScreenModel(
         val source = source
         // KMK <--
         if (source !is AnimeCatalogueSource) return
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             val allDefault = state.value.filters == source.getFilterList()
             dismissDialog()
             if (allDefault) {
@@ -306,7 +373,7 @@ open class SourceFeedScreenModel(
             } else {
                 onBrowseClick(
                     state.value.searchQuery?.nullIfBlank(),
-                    Json.encodeToString(filterSerializer.serialize(state.value.filters)),
+                    serializeFilters(state.value.filters),
                 )
             }
         }
@@ -324,7 +391,7 @@ open class SourceFeedScreenModel(
         val source = source
         // KMK <--
         if (source !is AnimeCatalogueSource) return
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             // KMK -->
             val search = getExhSavedSearch.awaitOne(loadedSearch.id, source::getFilterList) ?: loadedSearch
             // KMK <--
@@ -352,7 +419,7 @@ open class SourceFeedScreenModel(
         search: EXHSavedSearch,
         onToast: (StringResource) -> Unit,
     ) {
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             if (hasTooManyFeeds()) {
                 withUIContext {
                     onToast(TLMR.strings.too_many_in_feed)
@@ -381,7 +448,7 @@ open class SourceFeedScreenModel(
         canMoveUp: Boolean,
         canMoveDown: Boolean,
     ) {
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             mutableState.update { state ->
                 state.copy(
                     dialog = Dialog.FeedActions(
@@ -427,8 +494,8 @@ open class SourceFeedScreenModel(
         // KMK <--
     }
 
-    override fun onDispose() {
-        super.onDispose()
+    override fun onCleared() {
+        super.onCleared()
         coroutineDispatcher.close()
     }
 }
@@ -440,6 +507,8 @@ data class SourceFeedState(
     val filters: AnimeFilterList = AnimeFilterList(),
     val savedSearches: ImmutableList<EXHSavedSearch> = persistentListOf(),
     val dialog: SourceFeedScreenModel.Dialog? = null,
+    val isRefreshing: Boolean = false,
+    val errors: Map<Long, Throwable> = emptyMap(),
 ) {
     val isLoading
         get() = items.isEmpty()

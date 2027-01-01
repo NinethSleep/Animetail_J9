@@ -46,6 +46,16 @@ class TrackPreferences(
 
     fun trackToken(tracker: Tracker) = preferenceStore.getString(Preference.privateKey("track_token_${tracker.id}"), "")
 
+    fun trackOAuthCodeVerifier(tracker: Tracker) = preferenceStore.getString(
+        Preference.privateKey("track_oauth_code_verifier_${tracker.id}"),
+        "",
+    )
+
+    fun trackOAuthState(tracker: Tracker) = preferenceStore.getString(
+        Preference.privateKey("track_oauth_state_${tracker.id}"),
+        "",
+    )
+
     fun trackApiKey(tracker: Tracker) = preferenceStore.getString(
         Preference.privateKey("track_api_key_${tracker.id}"),
         "",
@@ -64,6 +74,8 @@ class TrackPreferences(
     val autoUpdateTrack: Preference<Boolean> = preferenceStore.getBoolean("pref_auto_update_manga_sync_key", true)
 
     val trackOnAddingToLibrary: Preference<Boolean> = preferenceStore.getBoolean("track_on_adding_to_library", true)
+
+    val useTrackerInfo: Preference<Boolean> = preferenceStore.getBoolean("pref_use_tracker_info", false)
 
     val showNextEpisodeAiringTime: Preference<Boolean> = preferenceStore.getBoolean(
         "show_next_episode_airing_time",

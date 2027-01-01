@@ -12,17 +12,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.util.fastMap
 import androidx.core.content.ContextCompat
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.Navigator
-import cafe.adriel.voyager.navigator.currentOrThrow
+import androidx.fragment.app.FragmentActivity
+import androidx.navigation3.runtime.result.LocalResultEventBus
 import eu.kanade.presentation.category.visualName
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.TriStateListDialog
 import eu.kanade.tachiyomi.data.library.anime.AnimeLibraryUpdateJob
 import eu.kanade.tachiyomi.data.library.manga.MangaLibraryUpdateJob
-import eu.kanade.tachiyomi.ui.category.CategoriesTab
+import eu.kanade.tachiyomi.ui.category.CategoriesShowMangaEvent
+import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
+import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticationSupported
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
+import mihon.core.navigation.CategoryRoute
+import mihon.core.navigation.LocalNavigator
+import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.core.common.preference.inverted
 import tachiyomi.domain.category.anime.interactor.GetAnimeCategories
 import tachiyomi.domain.category.manga.interactor.GetMangaCategories
 import tachiyomi.domain.category.manga.interactor.ResetMangaCategoryFlags
@@ -30,6 +36,7 @@ import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.library.anime.model.AnimeGroupLibraryMode
 import tachiyomi.domain.library.manga.model.MangaGroupLibraryMode
 import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.library.service.LibraryPreferences.AutomaticJobsMode
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_CHARGING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_NETWORK_NOT_METERED
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.DEVICE_ONLY_ON_WIFI
@@ -41,6 +48,7 @@ import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLIC
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_CHAPTER_READ_NEW
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_EPISODE_SEEN_EXISTING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_EPISODE_SEEN_NEW
+import tachiyomi.domain.library.service.LibraryPreferences.ProgressBannerStyle
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.i18n.tail.TLMR
@@ -48,7 +56,8 @@ import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 
-object SettingsLibraryScreen : SearchableSettings {
+@Serializable
+data object SettingsLibraryScreen : SearchableSettings {
 
     @Composable
     @ReadOnlyComposable
@@ -65,7 +74,6 @@ object SettingsLibraryScreen : SearchableSettings {
 
         return listOf(
             getCategoriesGroup(
-                LocalNavigator.currentOrThrow,
                 allCategories,
                 allAnimeCategories,
                 libraryPreferences,
@@ -74,17 +82,19 @@ object SettingsLibraryScreen : SearchableSettings {
             getSeasonBehaviorGroup(libraryPreferences),
             getAnimeBehaviorGroup(libraryPreferences),
             getBehaviorGroup(libraryPreferences),
+            getRemovalGroup(libraryPreferences),
         )
     }
 
     @Composable
     private fun getCategoriesGroup(
-        navigator: Navigator,
         allCategories: List<Category>,
         allAnimeCategories: List<Category>,
         libraryPreferences: LibraryPreferences,
     ): Preference.PreferenceGroup {
         val context = LocalContext.current
+        val navigator = LocalNavigator.current
+        val resultEventBus = LocalResultEventBus.current
         val scope = rememberCoroutineScope()
         val userCategoriesCount = allCategories.filterNot(Category::isSystemCategory).size
         val userAnimeCategoriesCount = allAnimeCategories.filterNot(Category::isSystemCategory).size
@@ -110,7 +120,7 @@ object SettingsLibraryScreen : SearchableSettings {
                         count = userAnimeCategoriesCount,
                         userAnimeCategoriesCount,
                     ),
-                    onClick = { navigator.push(CategoriesTab) },
+                    onClick = { navigator.push(CategoryRoute) },
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = libraryPreferences.defaultAnimeCategory,
@@ -125,8 +135,8 @@ object SettingsLibraryScreen : SearchableSettings {
                         userCategoriesCount,
                     ),
                     onClick = {
-                        navigator.push(CategoriesTab)
-                        CategoriesTab.showMangaCategory()
+                        navigator.push(CategoryRoute)
+                        resultEventBus.sendResult(CategoriesShowMangaEvent)
                     },
                 ),
                 Preference.PreferenceItem.ListPreference(
@@ -147,9 +157,23 @@ object SettingsLibraryScreen : SearchableSettings {
                     },
                 ),
                 Preference.PreferenceItem.SwitchPreference(
-                    preference = libraryPreferences.hideHiddenCategoriesSettings,
-                    title = stringResource(AYMR.strings.pref_category_hide_hidden),
+                    preference = libraryPreferences.hideHiddenCategoriesSettings.inverted(),
+                    title = stringResource(TLMR.strings.pref_show_hidden_categories),
                 ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.secretCategoriesRequireAuth,
+                    title = stringResource(TLMR.strings.pref_secret_categories_require_auth),
+                    subtitle = stringResource(TLMR.strings.pref_secret_categories_require_auth_summary),
+                    enabled = remember { context.isAuthenticationSupported() },
+                    onValueChanged = { newValue ->
+                        // Turning the check off needs the same screen lock it protects
+                        newValue ||
+                            (context as FragmentActivity).authenticate(
+                                title = context.stringResource(TLMR.strings.pref_secret_categories_require_auth),
+                            )
+                    },
+                ),
+                Preference.PreferenceItem.InfoPreference(stringResource(TLMR.strings.secret_categories_info)),
             ),
         )
     }
@@ -163,7 +187,9 @@ object SettingsLibraryScreen : SearchableSettings {
         val context = LocalContext.current
 
         val autoUpdateIntervalPref = libraryPreferences.autoUpdateInterval
+        val autoUpdateRestrictions by libraryPreferences.autoUpdateMangaRestrictions.collectAsState()
         val autoUpdateInterval by autoUpdateIntervalPref.collectAsState()
+        val showProgressBanner by libraryPreferences.showProgressBanner.collectAsState()
 
         val animeAutoUpdateCategoriesPref = libraryPreferences.animeUpdateCategories
         val animeAutoUpdateCategoriesExcludePref =
@@ -324,8 +350,68 @@ object SettingsLibraryScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_library_update_smart_update),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.useTrackerAiringTime,
+                    title = stringResource(TLMR.strings.pref_use_tracker_airing_time),
+                    subtitle = stringResource(TLMR.strings.pref_use_tracker_airing_time_summary),
+                    enabled = ENTRY_OUTSIDE_RELEASE_PERIOD in autoUpdateRestrictions,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.manualUpdateIgnoresReleasePeriod,
+                    title = stringResource(TLMR.strings.pref_manual_update_ignores_release_period),
+                    subtitle = stringResource(TLMR.strings.pref_manual_update_ignores_release_period_summary),
+                    enabled = ENTRY_OUTSIDE_RELEASE_PERIOD in autoUpdateRestrictions,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.notifySkippedUpdates,
+                    title = stringResource(TLMR.strings.pref_notify_skipped_updates),
+                    subtitle = stringResource(TLMR.strings.pref_notify_skipped_updates_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = libraryPreferences.newShowUpdatesCount,
                     title = stringResource(AYMR.strings.pref_library_update_show_tab_badge),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.showProgressBanner,
+                    title = stringResource(TLMR.strings.pref_library_progress_banner),
+                    subtitle = stringResource(TLMR.strings.pref_library_progress_banner_summary),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = libraryPreferences.progressBannerStyle,
+                    entries = mapOf(
+                        ProgressBannerStyle.SIMPLE to stringResource(TLMR.strings.progress_banner_simple),
+                        ProgressBannerStyle.DETAILED to stringResource(TLMR.strings.progress_banner_detailed),
+                    ),
+                    title = stringResource(TLMR.strings.pref_library_progress_banner_style),
+                    enabled = showProgressBanner,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.delayJobsOnAppStart,
+                    title = stringResource(TLMR.strings.pref_delay_jobs_on_app_start),
+                    subtitle = stringResource(TLMR.strings.pref_delay_jobs_on_app_start_summary),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = libraryPreferences.automaticJobsMode,
+                    entries = mapOf(
+                        AutomaticJobsMode.QUEUED to stringResource(TLMR.strings.automatic_jobs_queued),
+                        AutomaticJobsMode.SIMULTANEOUS to stringResource(TLMR.strings.automatic_jobs_simultaneous),
+                    ),
+                    title = stringResource(TLMR.strings.pref_automatic_jobs_mode),
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getRemovalGroup(
+        libraryPreferences: LibraryPreferences,
+    ): Preference.PreferenceGroup {
+        return Preference.PreferenceGroup(
+            title = stringResource(TLMR.strings.pref_library_removal),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = libraryPreferences.confirmLibraryRemoval,
+                    title = stringResource(TLMR.strings.pref_confirm_library_removal),
+                    subtitle = stringResource(TLMR.strings.pref_confirm_library_removal_summary),
                 ),
             ),
         )
@@ -396,8 +482,8 @@ object SettingsLibraryScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_mark_duplicate_read_chapter_read),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
-                    preference = libraryPreferences.hideMissingChapters,
-                    title = stringResource(MR.strings.pref_hide_missing_chapter_indicators),
+                    preference = libraryPreferences.hideMissingChapters.inverted(),
+                    title = stringResource(TLMR.strings.pref_show_missing_chapter_indicators),
                 ),
             ),
         )

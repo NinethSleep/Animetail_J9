@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.weight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +57,7 @@ fun TopLeftPlayerControls(
         Column(
             verticalArrangement = Arrangement.spacedBy(-MaterialTheme.padding.extraSmall),
             modifier = Modifier
+                .weight(1f)
                 .clickable(onClick = onTitleClick),
         ) {
             Text(

@@ -21,7 +21,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import dev.vivvvek.seeker.Segment
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.data.subtitle.SubtitleQuery
+import eu.kanade.tachiyomi.data.subtitle.SubtitleResult
 import eu.kanade.tachiyomi.ui.player.ArtType
 import eu.kanade.tachiyomi.ui.player.Decoder
 import eu.kanade.tachiyomi.ui.player.Panels
@@ -29,15 +33,25 @@ import eu.kanade.tachiyomi.ui.player.PlayerViewModel.VideoTrack
 import eu.kanade.tachiyomi.ui.player.Sheets
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.AudioTracksSheet
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.ChaptersSheet
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterPrioritySheet
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterState
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.MoreSheet
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.OnlineSubtitlesSheet
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.OnlineSubtitlesState
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.PlaybackSpeedSheet
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.PriorityChoice
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.QualitySheet
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.ScreenshotSheet
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.SubtitlesSheet
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.VideoDownloadState
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.priorityNames
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.videoOptionNames
+import eu.kanade.tachiyomi.ui.player.loader.HosterPriority
+import eu.kanade.tachiyomi.ui.watchparty.player.PlayerPartyPanel
 import `is`.xyz.mpv.MPV
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import mihon.app.di.appGraph
 import tachiyomi.domain.custombuttons.model.CustomButton
 import java.io.InputStream
 
@@ -52,6 +66,13 @@ fun PlayerSheets(
     onAddSubtitle: (Uri) -> Unit,
     onSelectSubtitle: (Int) -> Unit,
 
+    // online subtitles sheet
+    onlineSubtitles: OnlineSubtitlesState,
+    onOpenOnlineSubtitles: () -> Unit,
+    onSearchOnlineSubtitles: (SubtitleQuery) -> Unit,
+    onPickOnlineSubtitle: (SubtitleResult) -> Unit,
+    onOpenOnlineSubtitleSettings: () -> Unit,
+
     // audio sheet
     audioTracks: ImmutableList<VideoTrack>,
     selectedAudio: Int,
@@ -64,7 +85,21 @@ fun PlayerSheets(
     expandedState: List<Boolean>,
     selectedVideoIndex: Pair<Int, Int>,
     onClickHoster: (Int) -> Unit,
+    onReloadHoster: (Int) -> Unit,
     onClickVideo: (Int, Int) -> Unit,
+    onDownloadVideo: (Int, Int) -> Unit,
+    onCheckVideo: (Int, Int) -> Unit,
+    videoDownload: VideoDownloadState?,
+    onCancelDownload: () -> Unit,
+    onReloadHosters: () -> Unit,
+    onEditHosterPriority: () -> Unit,
+    prioritySourceName: String?,
+    prioritySourceId: Long?,
+    disabledHosters: Set<String>,
+    videoOptionOrder: List<String>,
+    disabledVideoOptions: Set<String>,
+    onSaveHosterPriority: (PriorityChoice) -> Unit,
+    onCancelHosterPriority: () -> Unit,
     displayHosters: Pair<Boolean, Boolean>,
 
     // chapters sheet
@@ -83,7 +118,10 @@ fun PlayerSheets(
     // More sheet
     sleepTimerTimeRemaining: Int,
     onStartSleepTimer: (Int) -> Unit,
+    onOpenWatchParty: () -> Unit,
     buttons: ImmutableList<CustomButton>,
+    showScreenshotButton: Boolean,
+    onOpenScreenshot: () -> Unit,
 
     // Screenshot sheet
     isLocalSource: Boolean,
@@ -115,9 +153,22 @@ fun PlayerSheets(
                 selectedTracks = selectedSubtitles,
                 onSelect = onSelectSubtitle,
                 onAddSubtitle = { subtitlesPicker.launch(arrayOf("*/*")) },
+                onSearchOnline = onOpenOnlineSubtitles,
                 onOpenSubtitleSettings = { onOpenPanel(Panels.SubtitleSettings) },
                 onOpenSubtitleDelay = { onOpenPanel(Panels.SubtitleDelay) },
                 onDismissRequest = onDismissRequest,
+            )
+        }
+
+        Sheets.OnlineSubtitles -> {
+            OnlineSubtitlesSheet(
+                state = onlineSubtitles,
+                onSearch = onSearchOnlineSubtitles,
+                onPick = onPickOnlineSubtitle,
+                onKeySaved = onOpenOnlineSubtitles,
+                onOpenSettings = onOpenOnlineSubtitleSettings,
+                onDismissRequest = onDismissRequest,
+                dismissSheet = dismissSheet,
             )
         }
 
@@ -145,8 +196,42 @@ fun PlayerSheets(
                 expandedState = expandedState,
                 selectedVideoIndex = selectedVideoIndex,
                 onClickHoster = onClickHoster,
+                onReloadHoster = onReloadHoster,
                 onClickVideo = onClickVideo,
+                onDownloadVideo = onDownloadVideo,
+                onCheckVideo = onCheckVideo,
+                videoDownload = videoDownload,
+                onCancelDownload = onCancelDownload,
+                onReload = onReloadHosters,
+                onEditPriority = onEditHosterPriority,
                 displayHosters = displayHosters,
+                onDismissRequest = onDismissRequest,
+                dismissSheet = dismissSheet,
+            )
+        }
+
+        Sheets.HosterPriority -> {
+            HosterPrioritySheet(
+                initial = PriorityChoice(
+                    hosters = hosterState.priorityNames(),
+                    disabledHosters = disabledHosters,
+                    options = hosterState.videoOptionNames(videoOptionOrder),
+                    disabledOptions = disabledVideoOptions,
+                ),
+                sourceName = prioritySourceName,
+                sourceId = prioritySourceId,
+                variants = hosterState.filterIsInstance<HosterState.Ready>().flatMap { hoster ->
+                    hoster.videoList.map { video ->
+                        val parent = if (hoster.name == Hoster.NO_HOSTER_LIST) {
+                            HosterPriority.serverName(video.videoTitle)
+                        } else {
+                            hoster.name
+                        }
+                        parent.lowercase() to video.videoTitle
+                    }
+                }.groupBy({ it.first }, { it.second }),
+                onSave = onSaveHosterPriority,
+                onCancel = onCancelHosterPriority,
                 onDismissRequest = onDismissRequest,
                 dismissSheet = dismissSheet,
             )
@@ -173,6 +258,9 @@ fun PlayerSheets(
                 onDismissRequest = onDismissRequest,
                 onEnterFiltersPanel = { onOpenPanel(Panels.VideoFilters) },
                 customButtons = buttons,
+                showScreenshotButton = showScreenshotButton,
+                onOpenScreenshot = onOpenScreenshot,
+                onOpenWatchParty = onOpenWatchParty,
             )
         }
 
@@ -183,6 +271,10 @@ fun PlayerSheets(
                 onSpeedChange = onSpeedChange,
                 onDismissRequest = onDismissRequest,
             )
+        }
+
+        Sheets.WatchParty -> {
+            PlayerPartyPanel(LocalContext.current.appGraph.watchPartyManager, onDismissRequest)
         }
 
         Sheets.Screenshot -> {

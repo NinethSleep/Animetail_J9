@@ -7,7 +7,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.entries.anime.model.toDomainAnime
 import eu.kanade.domain.source.service.SourcePreferences
-import eu.kanade.presentation.util.ioCoroutineScope
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.extension.anime.AnimeExtensionManager
@@ -16,14 +15,15 @@ import kotlinx.collections.immutable.mutate
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -33,7 +33,6 @@ import tachiyomi.domain.entries.anime.interactor.GetAnime
 import tachiyomi.domain.entries.anime.interactor.NetworkToLocalAnime
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.source.anime.service.AnimeSourceManager
-import java.util.concurrent.Executors
 
 abstract class AnimeSearchViewModel(
     initialState: State = State(),
@@ -54,7 +53,7 @@ abstract class AnimeSearchViewModel(
         state.update(function)
     }
 
-    private val coroutineDispatcher = Executors.newFixedThreadPool(5).asCoroutineDispatcher()
+    private val coroutineDispatcher = Dispatchers.IO.limitedParallelism(5)
     private var searchJob: Job? = null
 
     private val enabledLanguages = sourcePreferences.enabledLanguages.get()
@@ -104,7 +103,7 @@ abstract class AnimeSearchViewModel(
             )
     }
 
-    private fun getSelectedSources(): List<AnimeSource> {
+    private suspend fun getSelectedSources(): List<AnimeSource> {
         val enabledSources = getEnabledSources()
 
         val filter = extensionFilter
@@ -112,7 +111,7 @@ abstract class AnimeSearchViewModel(
             return enabledSources
         }
 
-        return extensionManager.installedExtensionsFlow.value
+        return extensionManager.getLoadedExtensions()
             .filter { it.pkgName == filter }
             .flatMap { it.sources }
             .filter { it in enabledSources }
@@ -142,28 +141,42 @@ abstract class AnimeSearchViewModel(
         this.lastQuery = query
         this.lastSourceFilter = sourceFilter
 
-        val sources = getSelectedSources()
+        startSearch(query, reuseResults = sameQuery, refresh = false)
+    }
 
-        // Reuse previous results if possible
-        if (sameQuery) {
-            val existingResults = state.value.items
-            updateItems(
-                sources
-                    .associateWith { existingResults[it] ?: AnimeSearchItemResult.Loading }
-                    .toPersistentMap(),
-            )
-        } else {
-            updateItems(
-                sources
-                    .associateWith { AnimeSearchItemResult.Loading }
-                    .toPersistentMap(),
-            )
-        }
+    /** Repeats the last search in every source, keeping the current results until the new ones arrive or if they fail. */
+    fun refresh() {
+        val query = lastQuery ?: return
+        startSearch(query, reuseResults = true, refresh = true)
+    }
+
+    private fun startSearch(query: String, reuseResults: Boolean, refresh: Boolean) {
+        searchJob?.cancel()
+        state.update { it.copy(isRefreshing = refresh) }
 
         searchJob = viewModelScope.launch {
+            val sources = getSelectedSources()
+
+            // Reuse previous results if possible
+            if (reuseResults) {
+                val existingResults = state.value.items.filterValues {
+                    !refresh || (it is AnimeSearchItemResult.Success && !it.isEmpty)
+                }
+                updateItems(
+                    sources
+                        .associateWith { existingResults[it] ?: AnimeSearchItemResult.Loading }
+                        .toPersistentMap(),
+                )
+            } else {
+                updateItems(
+                    sources
+                        .associateWith { AnimeSearchItemResult.Loading }
+                        .toPersistentMap(),
+                )
+            }
             sources.map { source ->
                 async {
-                    if (state.value.items[source] !is AnimeSearchItemResult.Loading) {
+                    if (!refresh && state.value.items[source] !is AnimeSearchItemResult.Loading) {
                         return@async
                     }
                     try {
@@ -187,13 +200,14 @@ abstract class AnimeSearchViewModel(
                         }
                     } catch (e: Throwable) {
                         if (e is CancellationException) throw e
-                        if (isActive) {
+                        if (isActive && state.value.items[source] is AnimeSearchItemResult.Loading) {
                             updateItem(source, AnimeSearchItemResult.Error(e))
                         }
                     }
                 }
             }
                 .awaitAll()
+            state.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -208,10 +222,14 @@ abstract class AnimeSearchViewModel(
     }
 
     private fun updateItem(source: AnimeSource, result: AnimeSearchItemResult) {
-        val newItems = state.value.items.mutate {
-            it[source] = result
+        state.update { currentState ->
+            val newItems = currentState.items.mutate {
+                it[source] = result
+            }
+            currentState.copy(
+                items = newItems.toSortedMap(sortComparator(newItems)).toPersistentMap(),
+            )
         }
-        updateItems(newItems)
     }
 
     @Immutable
@@ -220,6 +238,7 @@ abstract class AnimeSearchViewModel(
         val searchQuery: String? = null,
         val sourceFilter: AnimeSourceFilter = AnimeSourceFilter.PinnedOnly,
         val onlyShowHasResults: Boolean = false,
+        val isRefreshing: Boolean = false,
         val items: PersistentMap<AnimeSource, AnimeSearchItemResult> = persistentMapOf(),
     ) {
         val progress: Int = items.count { it.value !is AnimeSearchItemResult.Loading }

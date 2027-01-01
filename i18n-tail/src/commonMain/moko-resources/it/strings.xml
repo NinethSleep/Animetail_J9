@@ -159,7 +159,6 @@
   <string name="cast_not_connected">Trasmetti non connesso</string>
   <string name="cast_video_added_to_queue">Video aggiunto alla coda</string>
   <string name="cast_error_loading">Errore nel caricare il video da Cast</string>
-  <string name="server_local_notification_casting">Il server locale è in esecuzione. Tocca per fermarlo.</string>
   <string name="server_local_notification_channel_description">Canale di notifica server locale</string>
   <string name="eh_autoscroll">Autoscroll</string>
   <string name="eh_retry_all">Riprova tutti</string>
@@ -190,12 +189,6 @@
   <string name="pref_discord_show_progress_summary">Visualizza l\'avanzamento corrente dell\'episodio/capitolo</string>
   <string name="pref_discord_show_timestamp">Mostra Ora</string>
   <string name="pref_discord_show_timestamp_summary">Mostra tempo trascorso/rimasto</string>
-  <string name="pref_discord_show_buttons">Mostra Pulsanti</string>
-  <string name="pref_discord_show_buttons_summary">Mostra i pulsanti per scaricare l\'applicazione o unisciti al server Discord</string>
-  <string name="pref_discord_show_download_button">Mostra Pulsante Download</string>
-  <string name="pref_discord_show_download_button_summary">Mostra un pulsante per scaricare l\'app</string>
-  <string name="pref_discord_show_discord_button">Mostra Pulsante Discord</string>
-  <string name="pref_discord_show_discord_button_summary">Mostra un pulsante per entrare nel server Discord</string>
   <string name="cast_queue_title">Coda Di Riproduzione</string>
   <string name="action_clear_queue">Cancella Coda</string>
   <string name="cast_remove_from_queue">Rimuovi dalla coda</string>

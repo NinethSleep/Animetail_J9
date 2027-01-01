@@ -2,8 +2,6 @@ package eu.kanade.tachiyomi.data.sync
 
 import android.content.Context
 import android.net.Uri
-import app.cash.sqldelight.async.coroutines.awaitAsList
-import data.Chapters
 import dataanime.Episodes
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -23,10 +21,12 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.data.sync.service.SyncData
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
+import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.entries.anime.AnimeMapper.mapAnime
 import tachiyomi.data.entries.manga.MangaMapper.mapManga
@@ -36,12 +36,12 @@ import tachiyomi.domain.category.anime.interactor.GetAnimeCategories
 import tachiyomi.domain.category.manga.interactor.GetMangaCategories
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.entries.manga.model.Manga
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import tachiyomi.i18n.tail.TLMR
 import java.io.File
 import java.io.IOException
 import java.util.Date
 import kotlin.system.measureTimeMillis
+import data.Chapter as DbChapter
 
 /**
  * A manager to handle synchronization tasks in the app, such as updating
@@ -64,6 +64,7 @@ class SyncManager(
     private val mangaRestorer: MangaRestorer,
     private val animeRestorer: AnimeRestorer,
     private val json: Json,
+    private val protoBuf: ProtoBuf,
 ) {
     private val backupCreator: BackupCreator = backupCreatorFactory.create(isAutoBackup = false)
 
@@ -87,11 +88,6 @@ class SyncManager(
     @Suppress("ReturnCount", "LongMethod")
     suspend fun syncData() {
         // Reset isSyncing in case it was left over or failed syncing during restore.
-        mangaHandler.await(inTransaction = true) {
-            mangasQueries.resetIsSyncing()
-            chaptersQueries.resetIsSyncing()
-        }
-
         animeHandler.await(inTransaction = true) {
             animesQueries.resetIsSyncing()
             episodesQueries.resetIsSyncing()
@@ -113,8 +109,8 @@ class SyncManager(
         )
 
         logcat(LogPriority.DEBUG) { "Begin create backup" }
-        val backupManga = backupCreator.backupMangas(databaseManga, backupOptions)
-        val backupAnime = backupCreator.backupAnimes(databaseAnime, backupOptions)
+        val backupManga = backupCreator.backupMangas(databaseManga, backupOptions).toList()
+        val backupAnime = backupCreator.backupAnimes(databaseAnime, backupOptions).toList()
         val backup = Backup(
             backupManga = backupManga,
             backupCategories = backupCreator.backupMangaCategories(backupOptions),
@@ -141,11 +137,12 @@ class SyncManager(
                     json,
                     syncPreferences,
                     notifier,
+                    protoBuf,
                 )
             }
 
             SyncService.GOOGLE_DRIVE -> {
-                GoogleDriveSyncService(context, json, syncPreferences)
+                GoogleDriveSyncService(context, json, syncPreferences, protoBuf)
             }
 
             else -> {
@@ -165,13 +162,13 @@ class SyncManager(
         if (remoteBackup === syncData.backup) {
             // nothing changed
             syncPreferences.lastSyncTimestamp().set(Date().time)
-            notifier.showSyncSuccess("Sync completed successfully")
+            notifier.showSyncSuccess(context.stringResource(TLMR.strings.sync_library_up_to_date))
             return
         }
 
         // Stop the sync early if the remote backup is null or empty
         if (remoteBackup.backupManga.size == 0 && remoteBackup.backupAnime.size == 0) {
-            notifier.showSyncError("No data found on remote server.")
+            notifier.showSyncError(context.stringResource(TLMR.strings.sync_no_remote_data))
             return
         }
 
@@ -181,7 +178,7 @@ class SyncManager(
         ) {
             // It's first sync no need to restore data. (just update remote data)
             syncPreferences.lastSyncTimestamp().set(Date().time)
-            notifier.showSyncSuccess("Updated remote data successfully")
+            notifier.showSyncSuccess(context.stringResource(TLMR.strings.sync_remote_data_updated))
             return
         }
 
@@ -206,7 +203,7 @@ class SyncManager(
             // update the sync timestamp
 
             syncPreferences.lastSyncTimestamp().set(Date().time)
-            notifier.showSyncSuccess("Sync completed successfully")
+            notifier.showSyncSuccess(context.stringResource(TLMR.strings.sync_library_up_to_date))
             return
         }
 
@@ -250,11 +247,11 @@ class SyncManager(
      * @return a list of all manga stored in the database
      */
     private suspend fun getAllMangaFromDB(): List<Manga> {
-        return mangaHandler.awaitList { mangasQueries.getAllManga(::mapManga) }
+        return mangaHandler.awaitList { mangaQueries.getAllManga(::mapManga) }
     }
 
     private suspend fun getAllMangaThatNeedsSync(): List<Manga> {
-        return mangaHandler.awaitList { mangasQueries.getMangasWithFavoriteTimestamp(::mapManga) }
+        return mangaHandler.awaitList { mangaQueries.getFavorites(::mapManga) }
     }
 
     private suspend fun getAllAnimeFromDB(): List<Anime> {
@@ -267,11 +264,11 @@ class SyncManager(
 
     @Suppress("ReturnCount")
     private suspend fun isMangaDifferent(localManga: Manga, remoteManga: BackupManga): Boolean {
-        val localChapters = mangaHandler.await {
-            chaptersQueries.getChaptersByMangaId(
+        val localChapters = mangaHandler.awaitList {
+            chapterQueries.getChaptersByMangaId(
                 localManga.id,
                 0,
-            ).awaitAsList()
+            )
         }
         val localCategories = getMangaCategories.await(localManga.id).map { it.order }
 
@@ -279,7 +276,7 @@ class SyncManager(
             return true
         }
 
-        if (localManga.version != remoteManga.version) {
+        if (localManga.favorite != remoteManga.favorite) {
             return true
         }
 
@@ -292,7 +289,7 @@ class SyncManager(
 
     @Suppress("ReturnCount")
     private suspend fun isAnimeDifferent(localAnime: Anime, remoteAnime: BackupAnime): Boolean {
-        val localEpisodes = animeHandler.await { episodesQueries.getEpisodesByAnimeId(localAnime.id).awaitAsList() }
+        val localEpisodes = animeHandler.awaitList { episodesQueries.getEpisodesByAnimeId(localAnime.id) }
         val localCategories = getAnimeCategories.await(localAnime.id).map { it.order }
 
         if (areEpisodesDifferent(localEpisodes, remoteAnime.episodes)) {
@@ -311,8 +308,11 @@ class SyncManager(
     }
 
     @Suppress("ReturnCount")
-    private fun areChaptersDifferent(localChapters: List<Chapters>, remoteChapters: List<BackupChapter>): Boolean {
-        val localChapterMap = localChapters.associateBy { it.url }
+    private fun areChaptersDifferent(
+        localChapters: List<DbChapter>,
+        remoteChapters: List<BackupChapter>,
+    ): Boolean {
+        val localChapterMap = localChapters.associateBy { it.remote_url }
         val remoteChapterMap = remoteChapters.associateBy { it.url }
 
         if (localChapterMap.size != remoteChapterMap.size) {
@@ -322,8 +322,12 @@ class SyncManager(
         for ((url, localChapter) in localChapterMap) {
             val remoteChapter = remoteChapterMap[url]
 
-            // If a matching remote chapter doesn't exist, or the version numbers are different, consider them different
-            if (remoteChapter == null || localChapter.version != remoteChapter.version) {
+            // If a matching remote chapter doesn't exist, or the state is different, consider them different
+            if (remoteChapter == null ||
+                localChapter.user_read != remoteChapter.read ||
+                localChapter.user_bookmark != remoteChapter.bookmark ||
+                localChapter.user_last_page_read != remoteChapter.lastPageRead
+            ) {
                 return true
             }
         }
@@ -382,16 +386,12 @@ class SyncManager(
                     // Checks if the manga is in favorites and needs updating or adding
                     remoteManga.favorite -> {
                         if (localManga == null || isMangaDifferent(localManga, remoteManga)) {
-                            logcat(LogPriority.DEBUG, logTag) { "Adding to favorites: ${remoteManga.title}" }
                             favorites.add(remoteManga)
-                        } else {
-                            logcat(LogPriority.DEBUG, logTag) { "Already up-to-date favorite: ${remoteManga.title}" }
                         }
                     }
 
                     // Handle non-favorites
                     !remoteManga.favorite -> {
-                        logcat(LogPriority.DEBUG, logTag) { "Adding to non-favorites: ${remoteManga.title}" }
                         nonFavorites.add(remoteManga)
                     }
                 }
@@ -429,16 +429,12 @@ class SyncManager(
                     // Checks if the anime is in favorites and needs updating or adding
                     remoteAnime.favorite -> {
                         if (localAnime == null || isAnimeDifferent(localAnime, remoteAnime)) {
-                            logcat(LogPriority.DEBUG, logTag) { "Adding to favorites: ${remoteAnime.title}" }
                             favorites.add(remoteAnime)
-                        } else {
-                            logcat(LogPriority.DEBUG, logTag) { "Already up-to-date favorite: ${remoteAnime.title}" }
                         }
                     }
 
                     // Handle non-favorites
                     !remoteAnime.favorite -> {
-                        logcat(LogPriority.DEBUG, logTag) { "Adding to non-favorites: ${remoteAnime.title}" }
                         nonFavorites.add(remoteAnime)
                     }
                 }
@@ -468,7 +464,15 @@ class SyncManager(
             val key = Triple(nonFavorite.source, nonFavorite.url, nonFavorite.title)
             localMangaMap[key]?.let { localManga ->
                 if (localManga.favorite != nonFavorite.favorite) {
-                    val updatedManga = localManga.copy(favorite = nonFavorite.favorite)
+                    val updatedManga = localManga.copy(
+                        favoriteAt = if (nonFavorite.favorite) {
+                            nonFavorite.dateAdded.takeIf { it != 0L }
+                                ?: nonFavorite.favoriteModifiedAt?.times(1000)
+                                ?: System.currentTimeMillis()
+                        } else {
+                            null
+                        },
+                    )
                     mangaRestorer.updateMangaInDb(updatedManga)
                 }
             }

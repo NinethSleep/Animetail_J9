@@ -9,8 +9,12 @@ import tachiyomi.domain.items.episode.model.Episode
 /**
  * Gets next unseen episode with filters and sorting applied
  */
-fun List<Episode>.getNextUnseen(anime: Anime, downloadManager: AnimeDownloadManager): Episode? {
-    return applyFilters(anime, downloadManager).let { episodes ->
+fun List<Episode>.getNextUnseen(
+    anime: Anime,
+    downloadedOnly: Boolean,
+    downloadManager: AnimeDownloadManager,
+): Episode? {
+    return applyFilters(anime, downloadedOnly, downloadManager).let { episodes ->
         if (anime.sortDescending()) {
             episodes.findLast { !it.seen }
         } else {
@@ -19,11 +23,21 @@ fun List<Episode>.getNextUnseen(anime: Anime, downloadManager: AnimeDownloadMana
     }
 }
 
+/** The unseen episodes with filters applied, in the order they're watched. */
+fun List<Episode>.getUnseenInWatchOrder(
+    anime: Anime,
+    downloadedOnly: Boolean,
+    downloadManager: AnimeDownloadManager,
+): List<Episode> {
+    val unseen = applyFilters(anime, downloadedOnly, downloadManager).filterNot { it.seen }.toList()
+    return if (anime.sortDescending()) unseen.reversed() else unseen
+}
+
 /**
  * Gets next unseen episode with filters and sorting applied
  */
-fun List<EpisodeList.Item>.getNextUnseen(anime: Anime): Episode? {
-    return applyFilters(anime).let { episodes ->
+fun List<EpisodeList.Item>.getNextUnseen(anime: Anime, downloadedOnly: Boolean): Episode? {
+    return applyFilters(anime, downloadedOnly).let { episodes ->
         if (anime.sortDescending()) {
             episodes.findLast { !it.episode.seen }
         } else {

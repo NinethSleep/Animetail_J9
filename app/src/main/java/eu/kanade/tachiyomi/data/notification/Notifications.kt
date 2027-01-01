@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.util.system.buildNotificationChannelGroup
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
+import tachiyomi.i18n.tail.TLMR
 
 /**
  * Class to manage the basic information of all the notifications used in the app.
@@ -31,6 +32,8 @@ object Notifications {
     const val CHANNEL_LIBRARY_PROGRESS = "library_progress_channel"
     const val ID_LIBRARY_PROGRESS = -101
     const val ID_LIBRARY_SIZE_WARNING = -103
+    const val ID_MANGA_LIBRARY_SKIPPED = -104
+    const val ID_ANIME_LIBRARY_SKIPPED = -1104
     const val CHANNEL_LIBRARY_ERROR = "library_errors_channel"
     const val ID_LIBRARY_ERROR = -102
 
@@ -44,6 +47,8 @@ object Notifications {
     const val CHANNEL_DOWNLOADER_ERROR = "downloader_error_channel"
     const val ID_DOWNLOAD_CHAPTER_ERROR = -202
     const val ID_DOWNLOAD_EPISODE_ERROR = -204
+    const val ID_DOWNLOAD_EPISODE_AUTOMATIC_COMPLETE = -205
+    const val ID_DOWNLOAD_EPISODE_LOW_STORAGE = -207
 
     /**
      * Notification channel and ids used by the library updater.
@@ -93,11 +98,26 @@ object Notifications {
     const val ID_HTTP_SERVER = -901
 
     /**
+     * Notification channels and ids used by watch parties.
+     */
+    const val CHANNEL_WATCH_PARTY = "watch_party_channel"
+    const val CHANNEL_WATCH_PARTY_REQUESTS = "watch_party_requests_channel"
+    const val ID_WATCH_PARTY = -1001
+    const val ID_WATCH_PARTY_REQUEST = -1002
+
+    /**
+     * Notification channel and id used while casting with the direct cast backend
+     */
+    const val CHANNEL_CAST = "cast_channel"
+    const val ID_CAST = -902
+
+    /**
      * Notification channel and ids used for extension updates.
      */
     private const val GROUP_APK_UPDATES = "group_apk_updates"
     const val CHANNEL_EXTENSIONS_UPDATE = "ext_apk_update_channel"
     const val ID_UPDATES_TO_EXTS = -401
+    const val ID_UPDATES_TO_ANIME_EXTS = -1401
     const val ID_EXTENSION_INSTALLER = -402
 
     private val deprecatedChannels = listOf(
@@ -195,6 +215,17 @@ object Notifications {
                 // <-- AM (DISCORD)
                 buildNotificationChannel(CHANNEL_HTTP_SERVER, IMPORTANCE_LOW) {
                     setName(context.stringResource(AYMR.strings.pref_http_server_name))
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_WATCH_PARTY, IMPORTANCE_LOW) {
+                    setName(context.stringResource(TLMR.strings.watch_party))
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_WATCH_PARTY_REQUESTS, IMPORTANCE_HIGH) {
+                    setName(context.stringResource(TLMR.strings.watch_party_requests))
+                },
+                buildNotificationChannel(CHANNEL_CAST, IMPORTANCE_LOW) {
+                    setName(context.stringResource(TLMR.strings.cast_casting))
                     setShowBadge(false)
                 },
                 buildNotificationChannel(CHANNEL_EXTENSIONS_UPDATE, IMPORTANCE_DEFAULT) {

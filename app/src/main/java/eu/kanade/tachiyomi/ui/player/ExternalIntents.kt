@@ -1,7 +1,9 @@
 package eu.kanade.tachiyomi.ui.player
 
 import android.app.Application
+import android.content.ClipData
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +18,7 @@ import eu.kanade.domain.track.anime.service.DelayedAnimeTrackingUpdateJob
 import eu.kanade.domain.track.anime.store.DelayedAnimeTrackingStore
 import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
@@ -25,11 +28,17 @@ import eu.kanade.tachiyomi.data.track.AnimeTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.source.anime.isNsfw
 import eu.kanade.tachiyomi.ui.main.MainActivity
+import eu.kanade.tachiyomi.ui.player.cache.VideoCacheProxy
+import eu.kanade.tachiyomi.ui.player.cache.isLoopbackUrl
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterState
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
+import eu.kanade.tachiyomi.ui.player.utils.resumePositionMs
+import eu.kanade.tachiyomi.util.storage.getUriCompat
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import eu.kanade.tachiyomi.util.system.isOnline
+import eu.kanade.tachiyomi.util.system.localizedItemName
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -37,6 +46,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import logcat.LogPriority
 import mihon.app.di.appGraph
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchUI
 import tachiyomi.core.common.util.lang.withIOContext
@@ -57,14 +69,14 @@ import tachiyomi.domain.track.anime.interactor.InsertAnimeTrack
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.i18n.tail.TLMR
 import tachiyomi.source.local.entries.anime.LocalAnimeSource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.io.File
+import java.io.IOException
 import java.util.Date
 
-class ExternalIntents {
+class ExternalIntents(context: Context) {
 
-    private val appGraph by lazy { Injekt.get<Application>().appGraph }
+    private val appContext = context.applicationContext
+    private val appGraph by lazy { appContext.appGraph }
     private val scope by lazy { appGraph.coroutineScope }
 
     /**
@@ -92,11 +104,11 @@ class ExternalIntents {
         chosenVideo: Video?,
     ): Intent? {
         if (!initAnime(animeId, episodeId)) return null
-        val hosters = EpisodeLoader.getHosters(episode, anime, source)
-
-        val video = chosenVideo
-            ?: HosterLoader.getBestVideo(source, hosters)
-            ?: throw Exception("Video list is empty")
+        val selectedVideo = chosenVideo ?: run {
+            val hosters = EpisodeLoader.getHosters(context, episode, anime, source)
+            HosterLoader.getBestVideo(context, source, hosters) ?: throw Exception("Video list is empty")
+        }
+        val video = withIOContext { refreshedIfExpired(selectedVideo) }
 
         var videoUrl = getVideoUrl(source, context, video) ?: return null
 
@@ -113,13 +125,18 @@ class ExternalIntents {
         }
 
         val pkgName = playerPreferences.externalPlayerPreference().get()
+        // Web Video Caster reads the headers from the intent and has to see the real link to
+        // play it in its own player or cast it.
+        if (pkgName != WEB_VIDEO_CASTER) videoUrl = proxiedWithHeaders(videoUrl, video) ?: videoUrl
 
         // AM (DISCORD) -->
         withIOContext {
             DiscordRPCService.setPlayerActivity(
                 context = context,
                 playerData = PlayerData(
-                    incognitoMode = source.isNsfw() || basePreferences.incognitoMode.get(),
+                    incognitoMode = source.isNsfw(
+                        appGraph.animeExtensionManager,
+                    ) || basePreferences.incognitoMode.get(),
                     animeId = anime.id,
                     // AM (CU)>
                     animeTitle = anime.ogTitle,
@@ -135,8 +152,9 @@ class ExternalIntents {
         } else if (pkgName.isEmpty()) {
             Intent(Intent.ACTION_VIEW).apply {
                 setDataAndTypeAndNormalize(videoUrl, getMime(videoUrl))
-                addExtrasAndFlags(false, this)
+                addExtrasAndFlags(context, this)
                 addVideoHeaders(false, video, this)
+                addSubtitles(context, video)
             }
         } else {
             getIntentForPackage(pkgName, context, videoUrl, video)
@@ -145,8 +163,14 @@ class ExternalIntents {
 
     suspend fun initAnime(animeId: Long, episodeId: Long): Boolean {
         anime = getAnime.await(animeId) ?: return false
-        source = sourceManager.get(anime.source) ?: return false
         episode = getEpisodesByAnimeId.await(anime.id).find { it.id == episodeId } ?: return false
+        source =
+            sourceManager.get(anime.source)
+                ?: if (withIOContext { EpisodeLoader.isDownload(appContext, episode, anime) }) {
+                    sourceManager.getOrStub(anime.source)
+                } else {
+                    return false
+                }
 
         this.animeId = animeId
         this.episodeId = episodeId
@@ -197,16 +221,8 @@ class ExternalIntents {
     /**
      * Returns the second to start the external player at.
      */
-    private fun getLastSecondSeen(): Long {
-        val preserveWatchPos = playerPreferences.preserveWatchingPosition().get()
-        val isEpisodeWatched = episode.lastSecondSeen == episode.totalSeconds
-
-        return if (episode.seen && (!preserveWatchPos || (preserveWatchPos && isEpisodeWatched))) {
-            1L
-        } else {
-            episode.lastSecondSeen
-        }
-    }
+    private fun getLastSecondSeen(): Long =
+        externalPlaybackPosition(episode, playerPreferences.preserveWatchingPosition().get())
 
     /**
      * Display an error toast in this [context].
@@ -237,24 +253,21 @@ class ExternalIntents {
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "video/*")
             if (isPackageInstalled(pkgName, context.packageManager)) setPackage(WEB_VIDEO_CASTER)
-            addExtrasAndFlags(true, this)
+            addExtrasAndFlags(context, this)
 
             val headers = Bundle()
-            video.headers?.forEach {
-                headers.putString(it.first, it.second)
-            }
+            videoHeaders(video)?.forEach { (name, value) -> headers.putString(name, value) }
 
             val localLangName = LocaleHelper.getSimpleLocaleDisplayName()
-            video.subtitleTracks.firstOrNull {
-                it.lang.contains(localLangName, true)
-            }?.let {
-                putExtra("subtitle", it.url)
-            } ?: video.subtitleTracks.firstOrNull()?.let {
-                putExtra("subtitle", it.url)
+            val subtitles = readableSubtitles(context, video)
+            val subtitle = subtitles.firstOrNull { (track, _) -> track.lang.contains(localLangName, true) }
+                ?: subtitles.firstOrNull()
+            subtitle?.let { (_, subtitleUri) ->
+                putExtra("subtitle", subtitleUri.toString())
+                grantReadAccess(context, listOf(subtitleUri))
             }
 
             putExtra("android.media.intent.extra.HTTP_HEADERS", headers)
-            putExtra("secure_uri", true)
         }
     }
 
@@ -272,29 +285,59 @@ class ExternalIntents {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && pkgName.contains("vlc")) {
                     setPackage(pkgName)
                 } else {
-                    component = getComponent(pkgName)
+                    val target = getComponent(pkgName)
+                    if (target != null) component = target else setPackage(pkgName)
                 }
             }
             setDataAndType(uri, "video/*")
-            addExtrasAndFlags(true, this)
+            addExtrasAndFlags(context, this)
             addVideoHeaders(true, video, this)
+            addSubtitles(context, video)
+        }
+    }
 
-            // Add support for Subtitles to external players
+    private fun Intent.addSubtitles(context: Context, video: Video) {
+        val localLangName = LocaleHelper.getSimpleLocaleDisplayName()
+        val subtitles = readableSubtitles(context, video)
+        val subtitleUris = subtitles.map { (_, uri) -> uri }
+        val requestedSubtitle = subtitles.firstOrNull { (track, _) -> track.lang.contains(localLangName, true) }
+            ?: subtitles.firstOrNull()
+        val requestedUri = requestedSubtitle?.second
+        grantReadAccess(context, subtitleUris)
 
-            val localLangName = LocaleHelper.getSimpleLocaleDisplayName()
-            val langIndex = video.subtitleTracks.indexOfFirst {
-                it.lang.contains(localLangName, true)
-            }
-            val requestedLanguage = if (langIndex == -1) 0 else langIndex
-            val requestedUrl = video.subtitleTracks.getOrNull(requestedLanguage)?.url
+        // Just, Next, MX Player, mpv
+        putExtra("subs", subtitleUris.toTypedArray())
+        putExtra("subs.name", subtitles.map { (track, _) -> track.lang }.toTypedArray())
+        putExtra("subs.enable", requestedUri?.let { arrayOf(it) } ?: emptyArray())
 
-            // Just, Next, MX Player, mpv
-            putExtra("subs", video.subtitleTracks.map { it.url.toUri() }.toTypedArray())
-            putExtra("subs.name", video.subtitleTracks.map { it.lang }.toTypedArray())
-            putExtra("subs.enable", requestedUrl?.let { arrayOf(it.toUri()) } ?: emptyArray())
+        // VLC - seems to only work for local sub files
+        requestedUri?.let { putExtra("subtitles_location", it.toString()) }
+    }
 
-            // VLC - seems to only work for local sub files
-            requestedUrl?.let { putExtra("subtitles_location", it) }
+    // Leaves out the subtitles that can't be shared: the player couldn't open them, and Android can refuse
+    // to launch an intent with a file link.
+    private fun readableSubtitles(context: Context, video: Video): List<Pair<Track, Uri>> =
+        video.subtitleTracks.mapNotNull { track -> readableSubtitleUri(context, track.url)?.let { track to it } }
+
+    // Extensions may save the subtitles in the app's private storage, where other apps can't read them.
+    private fun readableSubtitleUri(context: Context, url: String): Uri? {
+        val uri = url.toUri()
+        if (uri.scheme != ContentResolver.SCHEME_FILE) return uri
+        val path = uri.path ?: return null
+        return try {
+            File(path).getUriCompat(context)
+        } catch (e: IllegalArgumentException) {
+            logcat(LogPriority.WARN, e) { "Skipped a subtitle that can't be shared with the external player" }
+            null
+        }
+    }
+
+    // The read flag of an intent covers its data and clip data, but not the links in its extras.
+    private fun Intent.grantReadAccess(context: Context, uris: List<Uri>) {
+        val shared = uris.filter { it.authority == context.packageName + ".provider" }
+        if (shared.isEmpty()) return
+        clipData = ClipData.newUri(context.contentResolver, "subtitles", shared.first()).apply {
+            shared.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
     }
 
@@ -318,7 +361,7 @@ class ExternalIntents {
                 }
             }
             data = uri
-            addExtrasAndFlags(true, this)
+            addExtrasAndFlags(context, this)
             addVideoHeaders(true, video, this)
         }
     }
@@ -326,16 +369,17 @@ class ExternalIntents {
     /**
      * Adds extras and flags to the given [Intent].
      *
-     * @param isSupportedPlayer is it a supported external player.
+     * @param context the launching context used to localize the title.
      * @param intent the [Intent] that the extras and flags are added to.
      */
-    private fun addExtrasAndFlags(isSupportedPlayer: Boolean, intent: Intent): Intent {
+    private fun addExtrasAndFlags(context: Context, intent: Intent): Intent {
         return intent.apply {
-            putExtra("title", anime.title + " - " + episode.name)
-            putExtra("position", getLastSecondSeen().toInt())
+            val title = context.externalEpisodeTitle(anime, episode)
+            putExtra("title", title)
+            putExtra(Intent.EXTRA_TITLE, title)
+            putExtra("position", getLastSecondSeen().coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
             putExtra("return_result", true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (isSupportedPlayer) putExtra("secure_uri", true)
         }
     }
 
@@ -348,18 +392,69 @@ class ExternalIntents {
      */
     private fun addVideoHeaders(isSupportedPlayer: Boolean, video: Video, intent: Intent): Intent {
         return intent.apply {
-            val headers = video.headers ?: (source as? AnimeHttpSource)?.headers
-            if (headers != null) {
-                var headersArray = arrayOf<String>()
-                for (header in headers) {
-                    headersArray += arrayOf(header.first, header.second)
-                }
-                putExtra("headers", headersArray)
-                val headersString = headersArray.drop(2).joinToString(": ")
-                if (!isSupportedPlayer) putExtra("http-header-fields", headersString)
+            val headers = videoHeaders(video) ?: return@apply
+            putExtra("headers", headers.flatMap { (name, value) -> listOf(name, value) }.toTypedArray())
+            if (!isSupportedPlayer) {
+                putExtra("http-header-fields", headers.joinToString(",") { (name, value) -> "$name: $value" })
             }
         }
     }
+
+    // A cached link may have expired, the player would only get an error from the host
+    // (mp4upload answers 403), so it's checked first and the same video is loaded again.
+    private suspend fun refreshedIfExpired(video: Video): Video {
+        val url = video.videoUrl.toHttpUrlOrNull() ?: return video
+        if (url.toString().isLoopbackUrl() || video.usesHttpServer()) return video
+        val request = Request.Builder()
+            .url(url)
+            .headers(video.headers ?: (source as? AnimeHttpSource)?.headers ?: Headers.headersOf())
+            .header("Range", "bytes=0-0")
+            .build()
+        val expired = try {
+            appGraph.networkHelper.client.newCall(request).execute().use { it.code in EXPIRED_LINK_CODES }
+        } catch (e: IOException) {
+            logcat(LogPriority.WARN, e) { "Couldn't check the video link before opening it" }
+            false
+        }
+        if (!expired) return video
+        return reloadedVideo(video.videoTitle) ?: video
+    }
+
+    private suspend fun reloadedVideo(videoTitle: String): Video? {
+        EpisodeLoader.invalidateCache(appContext, episode, source)
+        return EpisodeLoader.getHosters(
+            appContext,
+            episode,
+            anime,
+            source,
+            useCache = false,
+        ).firstNotNullOfOrNull { hoster ->
+            val state = EpisodeLoader.loadHosterVideos(appContext, source, hoster, force = true, useCache = false)
+            (state as? HosterState.Ready)?.videoList?.find { it.videoTitle == videoTitle }
+        }
+    }
+
+    // Players that ignore the headers in the intent still get the video, the cache proxy adds them.
+    private fun proxiedWithHeaders(videoUrl: Uri, video: Video): Uri? {
+        val url = videoUrl.toString()
+        if (videoUrl.scheme !in setOf("http", "https") || url.isLoopbackUrl()) return null
+        val headers = videoHeaders(video) ?: return null
+        val requiredHeaders = Headers.Builder().apply { headers.forEach { (name, value) -> add(name, value) } }.build()
+        // Without a key the proxy can't tell it's a whole video, and slow hosts would get a single connection.
+        // The hoster isn't known here; its host keeps apart servers that name their videos the same.
+        val cacheKey = VideoCacheProxy.cacheKey(source.id, episode.url, videoUrl.host.orEmpty(), video.videoTitle)
+        return VideoCacheProxy.headerProxy(appContext).proxyUrl(url, cacheKey, requiredHeaders)?.toUri()
+    }
+
+    // Extensions may name headers in lower case, as OkHttp accepts, but some players only look
+    // for the usual spelling (mp4upload answers 403 when its "referer" is dropped).
+    private fun videoHeaders(video: Video): List<Pair<String, String>>? {
+        val headers = video.headers ?: (source as? AnimeHttpSource)?.headers ?: return null
+        return headers.map { (name, value) -> canonicalHeaderName(name) to value }
+    }
+
+    private fun canonicalHeaderName(name: String): String =
+        name.split('-').joinToString("-") { part -> part.lowercase().replaceFirstChar { it.uppercase() } }
 
     /**
      * Returns the MIME type based on the video's extension.
@@ -393,6 +488,8 @@ class ExternalIntents {
             VLC_PLAYER -> ComponentName(packageName, "$packageName.gui.video.VideoPlayerActivity")
 
             MPV_KT, MPV_KT_PREVIEW -> ComponentName(packageName, "live.mehiz.mpvkt.ui.player.PlayerActivity")
+
+            MPV_RX, MPV_RX_PLAY_STORE -> ComponentName(packageName, "app.gyrolet.mpvrx.ui.player.PlayerActivity")
 
             MPV_REMOTE -> ComponentName(packageName, "$packageName.MainActivity")
 
@@ -541,6 +638,7 @@ class ExternalIntents {
                     totalSeconds = totalSeconds,
                 ),
             )
+            if (seen && !currEp.seen) appGraph.discordActivityLog.onEpisodeSeen(currEp)
             if (trackPreferences.autoUpdateTrack.get() && currEp.seen) {
                 updateTrackEpisodeSeen(currEp.episodeNumber, anime)
             }
@@ -590,7 +688,7 @@ class ExternalIntents {
         if (!trackPreferences.autoUpdateTrack.get()) return
 
         val trackerManager = appGraph.trackerManager
-        val context = Injekt.get<Application>()
+        val context = appContext
 
         withIOContext {
             getTracks.await(anime.id)
@@ -644,7 +742,18 @@ class ExternalIntents {
     }
 
     companion object {
-        val externalIntents: ExternalIntents by lazy { ExternalIntents() }
+        // What hosts answer to an expired or revoked link. Others, like 416 or 429, don't mean a new
+        // link would help.
+        private val EXPIRED_LINK_CODES = setOf(400, 401, 403, 404, 410)
+
+        @Volatile
+        private var instance: ExternalIntents? = null
+
+        fun externalIntents(context: Context): ExternalIntents {
+            return instance ?: synchronized(this) {
+                instance ?: ExternalIntents(context.applicationContext).also { instance = it }
+            }
+        }
 
         /**
          * Used to direct the [Intent] of a chosen episode to an external player.
@@ -654,7 +763,7 @@ class ExternalIntents {
          * @param episodeId the id of the episode.
          */
         suspend fun newIntent(context: Context, animeId: Long, episodeId: Long, video: Video?): Intent? {
-            return externalIntents.getExternalIntent(context, animeId, episodeId, video)
+            return externalIntents(context).getExternalIntent(context, animeId, episodeId, video)
         }
     }
 }
@@ -667,9 +776,21 @@ const val MX_PLAYER_PRO = "com.mxtech.videoplayer.pro"
 const val VLC_PLAYER = "org.videolan.vlc"
 const val MPV_KT = "live.mehiz.mpvkt"
 const val MPV_KT_PREVIEW = "live.mehiz.mpvkt.preview"
+const val MPV_RX = "app.gyrolet.mpvrx"
+const val MPV_RX_PLAY_STORE = "com.gyrolet.mpvrx"
 const val MPV_REMOTE = "com.husudosu.mpvremote"
 const val JUST_PLAYER = "com.brouken.player"
 const val NEXT_PLAYER = "dev.anilbeesetti.nextplayer"
 const val X_PLAYER = "video.player.videoplayer"
 const val WEB_VIDEO_CASTER = "com.instantbits.cast.webvideo"
 const val AMNIS = "com.amnis"
+
+internal fun Context.externalEpisodeTitle(anime: Anime, episode: Episode): String {
+    val itemName = localizedItemName(episode.name, anime = true)
+    return "${anime.title} - $itemName"
+}
+
+internal fun externalPlaybackPosition(episode: Episode, preservePosition: Boolean): Long {
+    val position = episode.resumePositionMs(preservePosition)
+    return if (episode.seen) position.coerceAtLeast(1L) else position
+}

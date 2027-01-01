@@ -9,9 +9,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.presentation.core.components.material.IconButtonTokens
-import uy.kohesive.injekt.injectLazy
 
 internal fun Modifier.commonClickable(
     enabled: Boolean,
@@ -34,15 +32,15 @@ internal fun Modifier.commonClickable(
 )
 
 internal val IndicatorSize = 26.dp
-internal val IndicatorPadding = 2.dp
+internal val IndicatorPadding = 1.dp
+internal val IndicatorWavelength = 7.dp
+internal const val INDICATOR_AMPLITUDE = 0.6f
+internal const val TRACK_ALPHA = 0.25f
 
-// To match composable parameter name when used later
-internal val IndicatorStrokeWidth = IndicatorPadding
+internal val IndicatorStrokeWidth = 2.dp
 
 internal val IndicatorModifier = Modifier
     .size(IndicatorSize)
     .padding(IndicatorPadding)
 internal val ArrowModifier = Modifier
     .size(IndicatorSize - 7.dp)
-
-internal val preferences: DownloadPreferences by injectLazy()

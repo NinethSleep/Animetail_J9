@@ -22,11 +22,9 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,13 +58,17 @@ import eu.kanade.tachiyomi.ui.entries.manga.track.MangaTrackItem
 import eu.kanade.tachiyomi.util.lang.toJavaLocalDate
 import eu.kanade.tachiyomi.util.lang.toLocalDate
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.MoreVert
+import mihon.icons.materialsymbols.rounded.VisibilityOff
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.i18n.stringResource
 import java.time.format.DateTimeFormatter
 
 @Composable
 fun MangaTrackInfoDialogHome(
-    trackItems: List<MangaTrackItem>,
+    trackItems: List<MangaTrackItem>?,
     dateFormat: DateTimeFormatter,
     onStatusClick: (MangaTrackItem) -> Unit,
     onChapterClick: (MangaTrackItem) -> Unit,
@@ -88,7 +90,11 @@ fun MangaTrackInfoDialogHome(
             .windowInsetsPadding(WindowInsets.systemBars),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        trackItems.forEach { item ->
+        when {
+            trackItems == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            trackItems.isEmpty() -> Text(text = stringResource(TLMR.strings.track_no_services_available))
+        }
+        trackItems?.forEach { item ->
             if (item.track != null) {
                 val supportsScoring = item.tracker.mangaService.getScoreList().isNotEmpty()
                 val supportsReadingDates = item.tracker.supportsReadingDates
@@ -175,7 +181,7 @@ private fun TrackInfoItem(
                             modifier = Modifier.absoluteOffset(x = (-5).dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.VisibilityOff,
+                                imageVector = MaterialSymbols.Rounded.VisibilityOff,
                                 contentDescription = stringResource(MR.strings.tracked_privately),
                                 modifier = Modifier.size(14.dp),
                             )
@@ -334,7 +340,7 @@ fun TrackInfoItemMenu(
     Box(modifier = Modifier.wrapContentSize(Alignment.TopStart)) {
         IconButton(onClick = { expanded = true }) {
             Icon(
-                imageVector = Icons.Default.MoreVert,
+                imageVector = MaterialSymbols.Rounded.MoreVert,
                 contentDescription = stringResource(MR.strings.label_more),
             )
         }

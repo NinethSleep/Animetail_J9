@@ -40,13 +40,13 @@ fun Manga.prepUpdateCover(coverCache: MangaCoverCache, remoteManga: SManga, refr
     }
 }
 
+/**
+ * Clears the cached cover of an entry leaving the library. A custom cover stays while the entry
+ * exists in the database, so it is back if the entry is added again.
+ */
 fun Manga.removeCovers(coverCache: MangaCoverCache): Manga {
-    if (isLocal()) return this
-    return if (coverCache.deleteFromCache(this, true) > 0) {
-        copy(coverLastModified = Clock.System.now().toEpochMilliseconds())
-    } else {
-        this
-    }
+    if (!isLocal()) coverCache.deleteFromCache(this, false)
+    return this
 }
 
 suspend fun Manga.editCover(
@@ -58,7 +58,7 @@ suspend fun Manga.editCover(
     if (isLocal()) {
         coverManager.update(toSManga(), stream)
         updateManga.awaitUpdateCoverLastModified(id)
-    } else if (favorite) {
+    } else {
         coverCache.setCustomCoverToCache(this, stream)
         updateManga.awaitUpdateCoverLastModified(id)
     }

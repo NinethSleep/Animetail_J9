@@ -159,7 +159,6 @@
   <string name="cast_not_connected">Suora ei yhdistetty</string>
   <string name="cast_video_added_to_queue">Video lisätty jonoon</string>
   <string name="cast_error_loading">Virhe ladattaessa videota Cast</string>
-  <string name="server_local_notification_casting">Paikallinen palvelin on käynnissä. Napauta pysäyttääksesi sen.</string>
   <string name="server_local_notification_channel_description">Paikallisen palvelimen ilmoituskanava</string>
   <string name="eh_autoscroll">Automaattinen Vieritys</string>
   <string name="eh_retry_all">Yritä uudelleen</string>
@@ -190,12 +189,6 @@
   <string name="pref_discord_show_progress_summary">Näytä nykyisen jakson/luvun edistyminen</string>
   <string name="pref_discord_show_timestamp">Näytä Aika</string>
   <string name="pref_discord_show_timestamp_summary">Näyttö kulunut / jäljellä oleva aika</string>
-  <string name="pref_discord_show_buttons">Näytä Painikkeet</string>
-  <string name="pref_discord_show_buttons_summary">Näytä painikkeet, joilla voit ladata sovelluksen tai liittyä Discord-palvelimeen</string>
-  <string name="pref_discord_show_download_button">Näytä Latauspainike</string>
-  <string name="pref_discord_show_download_button_summary">Näyttää painikkeen, jolla sovellus ladataan</string>
-  <string name="pref_discord_show_discord_button">Näytä Discord-painike</string>
-  <string name="pref_discord_show_discord_button_summary">Näyttää painikkeen, jolla voit liittyä Discord-palvelimeen</string>
   <string name="cast_queue_title">Soiton Jono</string>
   <string name="action_clear_queue">Tyhjennä Jono</string>
   <string name="cast_remove_from_queue">Poista jonosta</string>

@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.data.sync.service
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
 import eu.kanade.tachiyomi.network.GET
@@ -19,8 +22,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.apache.http.HttpStatus
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import tachiyomi.i18n.tail.TLMR
 import java.util.concurrent.TimeUnit
 
 class SyncYomiSyncService(
@@ -28,8 +30,7 @@ class SyncYomiSyncService(
     json: Json,
     syncPreferences: SyncPreferences,
     private val notifier: SyncNotifier,
-
-    private val protoBuf: ProtoBuf = Injekt.get(),
+    private val protoBuf: ProtoBuf,
 ) : SyncService(context, json, syncPreferences) {
 
     private class SyncYomiException(message: String?) : Exception(message)
@@ -61,13 +62,30 @@ class SyncYomiSyncService(
         }
     }
 
+    /**
+     * Headers every SyncYomi request carries. Besides the API key, they identify this device so the
+     * server's web UI can tell which device and app each sync came from.
+     */
+    private fun syncHeaders(apiKey: String): Headers.Builder = Headers.Builder()
+        .add("X-API-Token", apiKey)
+        .add("X-Device-ID", syncPreferences.uniqueDeviceID())
+        // The name the user gave the phone can hold accents or emoji; the server cleans it up.
+        .addUnsafeNonAscii("X-Device-Name", deviceName())
+        .add("X-App-Name", APP_NAME)
+        .add("X-App-Version", BuildConfig.VERSION_NAME)
+
+    private fun deviceName(): String {
+        val userName = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        return userName?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}"
+    }
+
     @Suppress("ReturnCount")
     private suspend fun pullSyncData(): Pair<SyncData?, String> {
         val host = syncPreferences.clientHost().get()
         val apiKey = syncPreferences.clientAPIKey().get()
         val downloadUrl = "$host/api/sync/content"
 
-        val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
+        val headersBuilder = syncHeaders(apiKey)
         val lastETag = syncPreferences.lastSyncEtag().get()
         if (lastETag != "") {
             headersBuilder.add("If-None-Match", lastETag)
@@ -96,7 +114,8 @@ class SyncYomiSyncService(
 
         if (response.isSuccessful) {
             val newETag = response.headers["ETag"]
-                .takeIf { it?.isNotEmpty() == true } ?: throw SyncYomiException("Missing ETag")
+                .takeIf { it?.isNotEmpty() == true }
+                ?: throw SyncYomiException(context.stringResource(TLMR.strings.sync_missing_etag))
 
             val byteArray = response.body.byteStream().use {
                 return@use it.readBytes()
@@ -115,9 +134,8 @@ class SyncYomiSyncService(
             }
         } else {
             val responseBody = response.body.string()
-            notifier.showSyncError("Failed to download sync data: $responseBody")
             logcat(LogPriority.ERROR) { "SyncError: $responseBody" }
-            throw SyncYomiException("Failed to download sync data: $responseBody")
+            throw SyncYomiException(context.stringResource(TLMR.strings.sync_download_failed, responseBody))
         }
     }
 
@@ -133,7 +151,7 @@ class SyncYomiSyncService(
         val uploadUrl = "$host/api/sync/content"
         val timeout = 30L
 
-        val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
+        val headersBuilder = syncHeaders(apiKey)
         if (eTag.isNotEmpty()) {
             headersBuilder.add("If-Match", eTag)
         }
@@ -162,7 +180,8 @@ class SyncYomiSyncService(
 
         if (response.isSuccessful) {
             val newETag = response.headers["ETag"]
-                .takeIf { it?.isNotEmpty() == true } ?: throw SyncYomiException("Missing ETag")
+                .takeIf { it?.isNotEmpty() == true }
+                ?: throw SyncYomiException(context.stringResource(TLMR.strings.sync_missing_etag))
             syncPreferences.lastSyncEtag().set(newETag)
             logcat(LogPriority.DEBUG) { "SyncYomi sync completed" }
         } else if (response.code == HttpStatus.SC_PRECONDITION_FAILED) {
@@ -170,8 +189,12 @@ class SyncYomiSyncService(
             logcat(LogPriority.DEBUG) { "SyncYomi sync failed with 412" }
         } else {
             val responseBody = response.body.string()
-            notifier.showSyncError("Failed to upload sync data: $responseBody")
+            notifier.showSyncError(context.stringResource(TLMR.strings.sync_upload_failed, responseBody))
             logcat(LogPriority.ERROR) { "SyncError: $responseBody" }
         }
+    }
+
+    private companion object {
+        const val APP_NAME = "Animetail"
     }
 }

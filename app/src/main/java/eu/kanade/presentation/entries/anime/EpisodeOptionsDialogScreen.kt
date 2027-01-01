@@ -2,6 +2,7 @@ package eu.kanade.presentation.entries.anime
 
 import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -28,14 +29,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Input
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,39 +54,61 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cafe.adriel.voyager.core.model.ScreenModel
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.core.model.screenModelScope
-import cafe.adriel.voyager.core.screen.Screen
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
 import com.google.android.gms.cast.MediaQueueItem
 import com.google.android.gms.cast.MediaStatus
-import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.common.images.WebImage
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Assisted
+import dev.zacsweers.metro.AssistedFactory
+import dev.zacsweers.metro.AssistedInject
+import dev.zacsweers.metro.ContributesIntoMap
+import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactory
+import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
+import eu.kanade.presentation.components.AdaptiveSheet
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.data.download.anime.AnimeDownloadManager
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.data.download.anime.videoLabel
+import eu.kanade.tachiyomi.ui.entries.anime.cast.AnimeCastDialogs
+import eu.kanade.tachiyomi.ui.entries.anime.cast.rememberAnimeCastController
 import eu.kanade.tachiyomi.ui.main.MainActivity
+import eu.kanade.tachiyomi.ui.player.cast.CastBackend
+import eu.kanade.tachiyomi.ui.player.cast.CastProgressSync
+import eu.kanade.tachiyomi.ui.player.cast.CastVideoUrl
+import eu.kanade.tachiyomi.ui.player.cast.ExpandedControlsActivity
+import eu.kanade.tachiyomi.ui.player.cast.castWhenConnected
+import eu.kanade.tachiyomi.ui.player.cast.isPlayServicesAvailable
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.HosterState
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.QualitySheetHosterContent
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.QualitySheetVideoContent
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.anyLoading
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.getChangedAt
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
+import eu.kanade.tachiyomi.ui.player.loader.HosterCache
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
-import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
+import mihon.app.di.appGraph
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchUI
 import tachiyomi.core.common.util.lang.withIOContext
@@ -97,38 +124,38 @@ import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.LoadingScreen
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import tachiyomi.presentation.core.util.collectAsState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
-private val playerPreferences = Injekt.get<PlayerPreferences>()
+import kotlin.time.Duration.Companion.seconds
 
-class EpisodeOptionsDialogScreen(
-    private val useExternalDownloader: Boolean,
-    private val episodeTitle: String,
-    private val episodeId: Long,
-    private val animeId: Long,
-    private val sourceId: Long,
-) : Screen {
+@Composable
+fun EpisodeOptionsDialogScreen(
+    useExternalDownloader: Boolean,
+    episodeTitle: String,
+    episodeId: Long,
+    animeId: Long,
+    sourceId: Long,
+    onDismissRequest: () -> Unit,
+) {
+    val sm = assistedMetroViewModel<EpisodeOptionsDialogScreenModel, EpisodeOptionsDialogScreenModel.Factory> {
+        create(
+            episodeId = episodeId,
+            animeId = animeId,
+            sourceId = sourceId,
+        )
+    }
 
-    @Composable
-    override fun Content() {
-        val sm = rememberScreenModel {
-            EpisodeOptionsDialogScreenModel(
-                episodeId = episodeId,
-                animeId = animeId,
-                sourceId = sourceId,
-            )
-        }
+    val episode by sm.episode.collectAsState()
+    val anime by sm.anime.collectAsState()
+    val hosterState by sm.hosterState.collectAsState()
+    val hosterExpandedList by sm.hosterExpandedList.collectAsState()
+    val selectedHosterVideoIndex by sm.selectedHosterVideoIndex.collectAsState()
+    val currentVideo by sm.currentVideo.collectAsState()
+    val showAllQualities by sm.showAllQualities.collectAsState()
+    val cast = rememberAnimeCastController()
 
-        val episode by sm.episode.collectAsState()
-        val anime by sm.anime.collectAsState()
-        val hosterState by sm.hosterState.collectAsState()
-        val hosterExpandedList by sm.hosterExpandedList.collectAsState()
-        val selectedHosterVideoIndex by sm.selectedHosterVideoIndex.collectAsState()
-        val currentVideo by sm.currentVideo.collectAsState()
-        val showAllQualities by sm.showAllQualities.collectAsState()
-
+    AdaptiveSheet(onDismissRequest = onDismissRequest) {
         EpisodeOptionsDialog(
             useExternalDownloader = useExternalDownloader,
             episodeTitle = episodeTitle,
@@ -141,22 +168,42 @@ class EpisodeOptionsDialogScreen(
             selectedHosterVideoIndex = selectedHosterVideoIndex,
             onShowAllQualities = sm::onShowAllQualities,
             onClickHoster = sm::onClickHoster,
+            onReloadHosters = sm::reloadHostersWithoutCache,
             onClickVideo = sm::onClickVideo,
             getHosterList = sm::getHosterList,
+            onCastVideo = { castAnime, castEpisode, video ->
+                cast.send(castAnime, castEpisode, video, onDispatched = onDismissRequest)
+            },
+            onDismissRequest = onDismissRequest,
         )
     }
-
-    companion object {
-        var onDismissDialog: () -> Unit = {}
-    }
+    AnimeCastDialogs(cast)
 }
 
+// A hoster that never answers (a stuck extractor, an unsolved challenge) kept the sheet loading.
+private val HOSTER_TIMEOUT = 30.seconds
+
+@AssistedInject
 class EpisodeOptionsDialogScreenModel(
-    episodeId: Long,
-    animeId: Long,
-    sourceId: Long,
-) : ScreenModel {
-    private val sourceManager: AnimeSourceManager = Injekt.get()
+    private val context: Context,
+    @Assisted episodeId: Long,
+    @Assisted animeId: Long,
+    @Assisted sourceId: Long,
+    private val sourceManager: AnimeSourceManager,
+    getEpisode: GetEpisode,
+    getAnime: GetAnime,
+) : ViewModel() {
+
+    @AssistedFactory
+    @ManualViewModelAssistedFactoryKey
+    @ContributesIntoMap(AppScope::class)
+    interface Factory : ManualViewModelAssistedFactory {
+        fun create(
+            episodeId: Long,
+            animeId: Long,
+            sourceId: Long,
+        ): EpisodeOptionsDialogScreenModel
+    }
 
     private val _hosterState = MutableStateFlow<Result<List<HosterState>>?>(null)
     val hosterState = _hosterState.asStateFlow()
@@ -181,21 +228,46 @@ class EpisodeOptionsDialogScreenModel(
     private val _showAllQualities = MutableStateFlow(false)
     val showAllQualities = _showAllQualities.asStateFlow()
 
+    private var loadJob: Job? = null
+
     init {
-        val hasFoundPreferredVideo = AtomicBoolean(false)
+        viewModelScope.launchIO {
+            _episode.update { _ -> getEpisode.await(episodeId)!! }
+            _anime.update { _ -> getAnime.await(animeId)!! }
+            _source.update { _ -> sourceManager.getOrStub(sourceId) }
+            loadHosters(useCache = true)
+        }
+    }
 
-        screenModelScope.launchIO {
-            val episode = Injekt.get<GetEpisode>().await(episodeId)!!
-            val anime = Injekt.get<GetAnime>().await(animeId)!!
-            val source = sourceManager.getOrStub(sourceId)
+    /**
+     * Fetches the hosters again, skipping the cached hoster and video lists, e.g. when the links
+     * of the list have expired. The previous load is stopped first.
+     */
+    fun reloadHostersWithoutCache() {
+        val episode = _episode.value ?: return
+        val source = _source.value ?: return
+        val previousLoad = loadJob
+        _selectedHosterVideoIndex.update { _ -> Pair(-1, -1) }
+        _hosterState.update { values ->
+            values?.getOrNull()?.let { states -> Result.success(states.map { HosterState.Loading(it.name) }) }
+                ?: values
+        }
+        loadHosters(useCache = false) {
+            HosterCache.shared(context).invalidateEpisodeAfter(previousLoad, source.id, episode.url)
+        }
+    }
 
-            _episode.update { _ -> episode }
-            _anime.update { _ -> anime }
-            _source.update { _ -> source }
+    private fun loadHosters(useCache: Boolean, beforeLoading: suspend () -> Unit = {}) {
+        loadJob = viewModelScope.launchIO {
+            beforeLoading()
+            val hasFoundPreferredVideo = AtomicBoolean(false)
+            val episode = _episode.value!!
+            val anime = _anime.value!!
+            val source = _source.value!!
 
             val hosterListResult = withIOContext {
                 try {
-                    Result.success(EpisodeLoader.getHosters(episode, anime, source))
+                    Result.success(EpisodeLoader.getHosters(context, episode, anime, source, useCache))
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -230,7 +302,7 @@ class EpisodeOptionsDialogScreenModel(
             try {
                 hosterList.mapIndexed { hosterIdx, hoster ->
                     async {
-                        val hosterState = EpisodeLoader.loadHosterVideos(source, hoster)
+                        val hosterState = loadHoster(source, hoster, useCache = useCache)
 
                         _hosterState.updateAt(hosterIdx, hosterState)
 
@@ -275,6 +347,33 @@ class EpisodeOptionsDialogScreenModel(
         }
     }
 
+    // A source's own timeout surfaces as a cancellation; only the sheet closing may stop the others,
+    // so anything else, like a hoster that never answers, ends as an error instead of a stuck load.
+    private suspend fun loadHoster(
+        source: AnimeSource,
+        hoster: Hoster,
+        force: Boolean = false,
+        useCache: Boolean = true,
+    ): HosterState =
+        withTimeoutOrNull(HOSTER_TIMEOUT) {
+            try {
+                EpisodeLoader.loadHosterVideos(context, source, hoster, force = force, useCache = useCache)
+            } catch (e: CancellationException) {
+                ensureActive()
+                HosterState.Error(hoster.hosterName)
+            }
+        } ?: HosterState.Error(hoster.hosterName)
+
+    private suspend fun resolveVideo(source: AnimeSource, video: Video): Video? =
+        withTimeoutOrNull(HOSTER_TIMEOUT) {
+            try {
+                HosterLoader.getResolvedVideo(source, video)
+            } catch (e: CancellationException) {
+                ensureActive()
+                null
+            }
+        }
+
     private suspend fun loadVideo(source: AnimeSource, video: Video, hosterIndex: Int, videoIndex: Int): Boolean {
         val selectedHosterState = (_hosterState.value!!.getOrThrow()[hosterIndex] as? HosterState.Ready) ?: return false
 
@@ -287,7 +386,7 @@ class EpisodeOptionsDialogScreenModel(
         )
 
         val resolvedVideo = if (selectedHosterState.videoState[videoIndex] != Video.State.READY) {
-            HosterLoader.getResolvedVideo(source, video)
+            resolveVideo(source, video)
         } else {
             video
         }
@@ -350,29 +449,25 @@ class EpisodeOptionsDialogScreenModel(
     fun onClickHoster(hosterIndex: Int) {
         val hosterState = hosterState.value?.getOrNull()?.getOrNull(hosterIndex) ?: return
 
-        when (hosterState) {
-            is HosterState.Ready -> {
+        when {
+            hosterState.canReload -> {
+                val hosterName = hosterState.name
+                _hosterState.updateAt(hosterIndex, HosterState.Loading(hosterName))
+
+                viewModelScope.launchIO {
+                    val newHosterState =
+                        loadHoster(_source.value!!, _hosterList.value[hosterIndex], force = true, useCache = false)
+                    _hosterState.updateAt(hosterIndex, newHosterState)
+                }
+            }
+
+            hosterState is HosterState.Ready -> {
                 _hosterExpandedList.update { values ->
                     values.toMutableList().apply {
                         this[hosterIndex] = !hosterExpandedList.value[hosterIndex]
                     }
                 }
             }
-
-            is HosterState.Error, is HosterState.Idle -> {
-                val hosterName = hosterState.name
-                _hosterState.updateAt(hosterIndex, HosterState.Loading(hosterName))
-
-                screenModelScope.launchIO {
-                    val newHosterState = EpisodeLoader.loadHosterVideos(
-                        _source.value!!,
-                        _hosterList.value[hosterIndex],
-                    )
-                    _hosterState.updateAt(hosterIndex, newHosterState)
-                }
-            }
-
-            is HosterState.Loading -> {}
         }
     }
 
@@ -382,7 +477,7 @@ class EpisodeOptionsDialogScreenModel(
             ?.getOrNull(videoIndex)
             ?: return
 
-        screenModelScope.launchIO {
+        viewModelScope.launchIO {
             val success = loadVideo(_source.value!!, video, hosterIndex, videoIndex)
             if (success) {
                 _showAllQualities.update { _ -> false }
@@ -421,8 +516,11 @@ fun EpisodeOptionsDialog(
     selectedHosterVideoIndex: Pair<Int, Int>,
     onShowAllQualities: (Boolean) -> Unit,
     onClickHoster: (Int) -> Unit,
+    onReloadHosters: () -> Unit,
     onClickVideo: (Int, Int) -> Unit,
     getHosterList: () -> List<Hoster>?,
+    onCastVideo: (Anime, Episode, Video) -> Unit,
+    onDismissRequest: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -436,28 +534,19 @@ fun EpisodeOptionsDialog(
             .windowInsetsPadding(WindowInsets.systemBars),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
     ) {
-        Text(
-            text = episodeTitle,
-            modifier = Modifier.padding(horizontal = TabbedDialogPaddings.Horizontal),
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            style = MaterialTheme.typography.titleSmall,
+        SheetHeader(
+            episodeTitle = episodeTitle,
+            isLoading = resultList?.getOrNull()?.anyLoading() ?: true,
+            onReload = onReloadHosters,
         )
 
-        Text(
-            text = stringResource(AYMR.strings.choose_video_quality),
-            modifier = Modifier.padding(horizontal = TabbedDialogPaddings.Horizontal),
-            fontStyle = FontStyle.Italic,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-
-        val onError: () -> Unit = {
+        // Closing from composition ran on every recomposition, and each one popped another screen.
+        val noVideos = resultList?.isFailure == true || resultList?.getOrNull()?.isEmpty() == true
+        LaunchedEffect(noVideos) {
+            if (!noVideos) return@LaunchedEffect
             logcat(LogPriority.ERROR) { "Error getting links" }
-            scope.launchUI { context.toast("No available videos") }
-            EpisodeOptionsDialogScreen.onDismissDialog()
-        }
-        if (resultList?.isFailure == true) {
-            onError()
+            context.toast(AYMR.strings.no_available_videos)
+            onDismissRequest()
         }
 
         if (resultList == null || episode == null || anime == null || currentVideo == null) {
@@ -478,9 +567,9 @@ fun EpisodeOptionsDialog(
                     onClickHoster = onClickHoster,
                     onClickVideo = onClickVideo,
                     getHosterList = getHosterList,
+                    onCastVideo = onCastVideo,
+                    onDismissRequest = onDismissRequest,
                 )
-            } else {
-                onError()
             }
         }
     }
@@ -500,12 +589,18 @@ private fun VideoList(
     onClickHoster: (Int) -> Unit,
     onClickVideo: (Int, Int) -> Unit,
     getHosterList: () -> List<Hoster>?,
+    onCastVideo: (Anime, Episode, Video) -> Unit,
+    onDismissRequest: () -> Unit,
 ) {
-    val downloadManager = Injekt.get<AnimeDownloadManager>()
-    val clipboard = LocalClipboard.current
     val context = LocalContext.current
+    val downloadManager = context.appGraph.animeDownloadManager
+    val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val copiedString = stringResource(AYMR.strings.copied_video_link_to_clipboard)
+    // Same as the player's qualities sheet, so both list the same hosters.
+    val playerPreferences = context.appGraph.playerPreferences
+    val showFailedHosters by playerPreferences.showFailedHosters().collectAsState()
+    val showEmptyHosters by playerPreferences.showEmptyHosters().collectAsState()
 
     AnimatedVisibility(
         visible = !showAllQualities,
@@ -522,12 +617,14 @@ private fun VideoList(
                 )
 
                 val downloadEpisode: (Boolean) -> Unit = {
+                    val hosterName = hosterStateList.getOrNull(selectedHosterVideoIndex.first)?.name.orEmpty()
                     downloadManager.downloadEpisodes(
                         anime,
                         listOf(episode),
                         true,
                         it,
                         currentVideo,
+                        videoLabel = videoLabel(hosterName, currentVideo.videoTitle),
                     )
                 }
 
@@ -578,24 +675,14 @@ private fun VideoList(
                             )
                         }
                     },
-                    // start tail cast
                     onCastClicked = {
-                        scope.launch {
-                            if (playerPreferences.enableCast().get()) {
-                                sendChaptersToCast(
-                                    context,
-                                    anime.title,
-                                    episode.name,
-                                    episode.lastSecondSeen,
-                                    anime.thumbnailUrl.orEmpty(),
-                                    currentVideo.videoUrl,
-                                )
-                            } else {
-                                context.toast("Cast is disabled")
-                            }
+                        if (context.appGraph.playerPreferences.enableCast().get()) {
+                            onCastVideo(anime, episode, currentVideo)
+                        } else {
+                            context.toast(TLMR.strings.cast_disabled)
                         }
                     },
-                    // end tail cast
+                    onDismissRequest = onDismissRequest,
                 )
             }
         }
@@ -607,7 +694,7 @@ private fun VideoList(
         exit = slideOutHorizontally(targetOffsetX = { it / 2 }),
     ) {
         if (showAllQualities) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = TabbedDialogPaddings.Horizontal)
@@ -630,10 +717,51 @@ private fun VideoList(
                         expandedState = expandedList,
                         selectedVideoIndex = selectedHosterVideoIndex,
                         onClickHoster = onClickHoster,
+                        onReloadHoster = onClickHoster,
                         onClickVideo = onClickVideo,
-                        displayHosters = Pair(false, false),
+                        displayHosters = Pair(showFailedHosters, showEmptyHosters),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetHeader(
+    episodeTitle: String,
+    isLoading: Boolean,
+    onReload: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.padding(start = TabbedDialogPaddings.Horizontal, end = MaterialTheme.padding.small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+        ) {
+            Text(
+                text = episodeTitle,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = stringResource(AYMR.strings.choose_video_quality),
+                fontStyle = FontStyle.Italic,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        IconButton(onClick = onReload, enabled = !isLoading) {
+            if (isLoading) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(AYMR.strings.player_hoster_reload),
+                )
             }
         }
     }
@@ -647,8 +775,9 @@ private fun QualityOptions(
     onExtPlayerClicked: () -> Unit = {},
     onIntPlayerClicked: () -> Unit = {},
     onCastClicked: () -> Unit = {},
+    onDismissRequest: () -> Unit = {},
 ) {
-    val closeMenu = { EpisodeOptionsDialogScreen.onDismissDialog() }
+    val closeMenu = onDismissRequest
 
     Column {
         ClickableRow(
@@ -696,10 +825,8 @@ private fun QualityOptions(
         ClickableRow(
             text = stringResource(TLMR.strings.action_cast), // Texto para la nueva opción
             icon = Icons.Outlined.Cast, // Icono para la nueva opción
-            onClick = {
-                onCastClicked()
-                closeMenu()
-            },
+            // The play now or queue dialog lives in this sheet, which closes once the episode is sent.
+            onClick = onCastClicked,
         )
     }
 }
@@ -747,58 +874,3 @@ private fun ClickableRow(
         }
     }
 }
-
-// Start tail cast
-
-private fun sendChaptersToCast(
-    context: Context,
-    title: String,
-    episode: String,
-    lastSecondSeen: Long,
-    image: String,
-    videoUrl: String,
-) {
-    val castSession = CastContext.getSharedInstance(context).sessionManager.currentCastSession
-    val remoteMediaClient = castSession?.remoteMediaClient
-    if (castSession == null || !castSession.isConnected) {
-        Toast.makeText(context, "Cast is not connected", Toast.LENGTH_SHORT).show()
-        return
-    }
-    if (remoteMediaClient != null) {
-        val mediaMetadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
-            putString(MediaMetadata.KEY_TITLE, title)
-            putString(MediaMetadata.KEY_SUBTITLE, episode)
-            addImage(WebImage(Uri.parse(image)))
-        }
-        val contentType = when {
-            videoUrl.contains(".m3u8") -> "application/x-mpegURL"
-            videoUrl.contains(".mpd") -> "application/dash+xml"
-            else -> "video/mp4"
-        }
-        val mediaInfo = MediaInfo.Builder(videoUrl)
-            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(contentType)
-            .setMetadata(mediaMetadata)
-            .build()
-        val mediaQueueItem = MediaQueueItem.Builder(mediaInfo)
-            .setAutoplay(true)
-            .setStartTime(lastSecondSeen.toDouble() / 1000)
-            .build()
-        val mediaStatus = remoteMediaClient.mediaStatus
-        if (mediaStatus != null && mediaStatus.playerState == MediaStatus.PLAYER_STATE_PLAYING) {
-            // Si hay un video reproduciéndose, agregar el nuevo video a la cola
-            remoteMediaClient.queueAppendItem(mediaQueueItem, null)
-        } else {
-            // Si no hay un video reproduciéndose, cargar el video directamente
-            val mediaLoadRequestData = MediaLoadRequestData.Builder()
-                .setMediaInfo(mediaInfo)
-                .setCurrentTime(lastSecondSeen)
-                .build()
-            remoteMediaClient.load(mediaLoadRequestData)
-        }
-    } else {
-        Toast.makeText(context, "remoteMediaClient is null", Toast.LENGTH_SHORT).show()
-    }
-}
-
-// End tail cast0

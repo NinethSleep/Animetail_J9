@@ -9,10 +9,10 @@ import eu.kanade.tachiyomi.network.interceptor.FlareSolverrInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.Json
 import okhttp3.Cache
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.brotli.BrotliInterceptor
 import okhttp3.logging.HttpLoggingInterceptor
 import java.io.File
 import java.security.KeyStore
@@ -29,6 +29,7 @@ import kotlin.time.Duration.Companion.seconds
 class NetworkHelper(
     private val context: Context,
     private val preferences: NetworkPreferences,
+    private val json: Json,
     scope: CoroutineScope,
 ) {
 
@@ -46,10 +47,9 @@ class NetworkHelper(
                     maxSize = 5L * 1024 * 1024, // 5 MiB
                 ),
             )
-            .addInterceptor(BrotliInterceptor)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
-            .addInterceptor(FlareSolverrInterceptor(preferences))
+            .addInterceptor(FlareSolverrInterceptor(preferences, json, { client }, cookieJar))
 
         try {
             val trustManager = getTrustManager()
@@ -62,6 +62,10 @@ class NetworkHelper(
         if (preferences.verboseLogging.get()) {
             val httpLoggingInterceptor = HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.HEADERS
+                if (preferences.redactSensitiveHeaders.get()) {
+                    redactHeader("Authorization")
+                    redactHeader("Auth")
+                }
             }
             builder.addNetworkInterceptor(httpLoggingInterceptor)
         }
@@ -73,7 +77,7 @@ class NetworkHelper(
 
             PREF_DOH_ADGUARD -> builder.dohAdGuard()
 
-            PREF_DOH_QUAD9 -> builder.dohQuad9()
+            PREF_DOH_QUAD9, PREF_DOH_REMOVED_MULLVAD -> builder.dohQuad9()
 
             PREF_DOH_ALIDNS -> builder.dohAliDNS()
 
@@ -82,8 +86,6 @@ class NetworkHelper(
             PREF_DOH_360 -> builder.doh360()
 
             PREF_DOH_QUAD101 -> builder.dohQuad101()
-
-            PREF_DOH_MULLVAD -> builder.dohMullvad()
 
             PREF_DOH_CONTROLD -> builder.dohControlD()
 
@@ -126,6 +128,7 @@ class NetworkHelper(
                 }
             }
 
+            // Unknown providers (e.g. from a newer build's backup) use the system DNS
             else -> builder.systemDnsWithDohFallback()
         }
     }

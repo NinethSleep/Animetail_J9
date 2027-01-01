@@ -44,25 +44,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import eu.kanade.presentation.player.components.ExpandableCard
 import eu.kanade.presentation.player.components.SliderItem
+import eu.kanade.tachiyomi.ui.player.portraitSubtitleScale
 import eu.kanade.tachiyomi.ui.player.controls.CARDS_MAX_WIDTH
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.toFixed
 import eu.kanade.tachiyomi.ui.player.controls.panelCardsColors
 import eu.kanade.tachiyomi.ui.player.settings.SubtitleAssOverride
-import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import `is`.xyz.mpv.MPV
+import mihon.app.di.appGraph
 import tachiyomi.core.common.preference.deleteAndGet
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 @Composable
 fun SubtitlesMiscellaneousCard(mpv: MPV, modifier: Modifier = Modifier) {
-    val preferences = remember { Injekt.get<SubtitlePreferences>() }
+    val configuration = LocalConfiguration.current
+    val context = LocalContext.current
+    val preferences = remember { context.appGraph.subtitlePreferences }
     var isExpanded by remember { mutableStateOf(true) }
     ExpandableCard(
         isExpanded,
@@ -139,7 +142,7 @@ fun SubtitlesMiscellaneousCard(mpv: MPV, modifier: Modifier = Modifier) {
                 }
             }
             var subScale by remember {
-                mutableStateOf((mpv.getPropertyDouble("sub-scale") ?: 1.0).toFloat())
+                mutableStateOf(preferences.subtitleFontScale().get())
             }
             var subPos by remember {
                 mutableStateOf(mpv.getPropertyInt("sub-pos") ?: 100)
@@ -151,7 +154,7 @@ fun SubtitlesMiscellaneousCard(mpv: MPV, modifier: Modifier = Modifier) {
                 onChange = {
                     subScale = it
                     preferences.subtitleFontScale().set(it)
-                    mpv.setPropertyDouble("sub-scale", it.toDouble())
+                    mpv.setPropertyDouble("sub-scale", it * portraitSubtitleScale(configuration))
                 },
                 max = 5f,
                 icon = {
@@ -192,7 +195,7 @@ fun SubtitlesMiscellaneousCard(mpv: MPV, modifier: Modifier = Modifier) {
                         }
                         preferences.subtitleFontScale().deleteAndGet().let {
                             subScale = it
-                            mpv.setPropertyDouble("sub-scale", it.toDouble())
+                            mpv.setPropertyDouble("sub-scale", it * portraitSubtitleScale(configuration))
                         }
                         preferences.overrideSubsASS().deleteAndGet().let {
                             overrideAssSubs = it

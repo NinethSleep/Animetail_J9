@@ -17,8 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
-import uy.kohesive.injekt.injectLazy
 
 /**
  * Activity for Discord login using the official Discord Partner SDK.
@@ -27,9 +27,13 @@ import uy.kohesive.injekt.injectLazy
  */
 class DiscordLoginActivity : BaseActivity() {
 
-    private val connectionsManager: ConnectionsManager by injectLazy()
-    private val connectionsPreferences: ConnectionsPreferences by injectLazy()
+    private val connectionsManager: ConnectionsManager by lazy { applicationContext.appGraph.connectionsManager }
+    private val connectionsPreferences: ConnectionsPreferences by lazy {
+        applicationContext.appGraph.connectionsPreferences
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val pendingLogin = PendingDiscordLogin()
 
     companion object {
         private const val TAG = "DiscordLogin"
@@ -46,18 +50,20 @@ class DiscordLoginActivity : BaseActivity() {
         Log.i(TAG, "Starting Discord OAuth PKCE authorization flow")
 
         // Start the OAuth PKCE flow through the Discord app
-        DiscordRpcManager.authorize { success ->
+        DiscordRpcManager.authorize(onAnswer = pendingLogin::onAnswer) { success ->
             if (success) {
                 Log.i(TAG, "Authorization successful, fetching user info")
                 scope.launch {
                     val token = DiscordRpcManager.getAccessToken()
+                    val refreshToken = DiscordRpcManager.getRefreshToken()
+                    val expiresAt = DiscordRpcManager.getExpiresAt()
                     if (token != null) {
                         val user = withContext(Dispatchers.IO) {
                             DiscordRpcManager.fetchCurrentUser(token)
                         }
                         if (user != null) {
                             Log.i(TAG, "Got user info: ${user.username}")
-                            saveAccount(user, token)
+                            saveAccount(user, token, refreshToken, expiresAt)
                             handleLoginSuccess()
                         } else {
                             Log.e(TAG, "Failed to fetch user info")
@@ -68,23 +74,40 @@ class DiscordLoginActivity : BaseActivity() {
                         handleLoginError("Authorization succeeded but no token received")
                     }
                 }
-            } else {
+            } else if (!isFinishing) {
+                // An abandoned login is only reported as cancelled when the next one starts
                 Log.e(TAG, "Authorization failed or was cancelled")
                 handleLoginError("Discord authorization failed or was cancelled")
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // This screen has no content of its own, so coming back to it without an answer would leave it blank
+        if (pendingLogin.onScreenShown()) {
+            setResult(RESULT_CANCELED)
+            finish()
+        }
+    }
+
     /**
      * Creates a DiscordAccount and saves it to preferences.
      */
-    private fun saveAccount(user: eu.kanade.tachiyomi.data.connections.discord.DiscordUser, token: String) {
+    private fun saveAccount(
+        user: eu.kanade.tachiyomi.data.connections.discord.DiscordUser,
+        token: String,
+        refreshToken: String?,
+        expiresAt: Long,
+    ) {
         val account = DiscordAccount(
             id = user.id,
             username = user.username,
             avatarUrl = user.avatar,
             token = token,
             isActive = true,
+            refreshToken = refreshToken,
+            expiresAt = expiresAt,
         )
 
         Log.i(TAG, "Saving Discord account: ${account.username}")
@@ -101,7 +124,12 @@ class DiscordLoginActivity : BaseActivity() {
         )
 
         // Also store in DiscordTokenStore for the native SDK
-        DiscordTokenStore.store(token)
+        val expiresInSeconds = if (expiresAt > System.currentTimeMillis()) {
+            (expiresAt - System.currentTimeMillis()) / 1000L
+        } else {
+            0L
+        }
+        DiscordTokenStore.store(token, refreshToken, expiresInSeconds)
     }
 
     /**

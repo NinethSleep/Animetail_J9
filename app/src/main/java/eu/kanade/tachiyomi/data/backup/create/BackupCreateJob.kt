@@ -19,6 +19,8 @@ import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
+import eu.kanade.tachiyomi.data.library.AutomaticJobTurns
+import eu.kanade.tachiyomi.data.library.LibraryJobProgress
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.isRunning
@@ -30,7 +32,6 @@ import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.storage.service.StorageManager
-import uy.kohesive.injekt.api.get
 import java.util.concurrent.TimeUnit
 
 class BackupCreateJob(private val context: Context, workerParams: WorkerParameters) :
@@ -46,10 +47,15 @@ class BackupCreateJob(private val context: Context, workerParams: WorkerParamete
 
     @Inject private lateinit var notifier: BackupNotifier
 
+    @Inject private lateinit var libraryJobProgress: LibraryJobProgress
+
+    @Inject private lateinit var jobTurns: AutomaticJobTurns
+
     override suspend fun doWork(): Result {
         graph.inject(this)
 
         val isAutoBackup = inputData.getBoolean(IS_AUTO_BACKUP_KEY, true)
+        jobTurns.awaitAppLoaded(isAutoBackup)
 
         if (isAutoBackup && BackupRestoreJob.isRunning(context.workManager)) return Result.retry()
 
@@ -62,6 +68,11 @@ class BackupCreateJob(private val context: Context, workerParams: WorkerParamete
         val options = inputData.getBooleanArray(OPTIONS_KEY)?.let { BackupOptions.fromBooleanArray(it) }
             ?: BackupOptions()
 
+        return jobTurns.run(isAutoBackup) { createBackup(uri, options, isAutoBackup) }
+    }
+
+    private suspend fun createBackup(uri: Uri, options: BackupOptions, isAutoBackup: Boolean): Result {
+        libraryJobProgress.startBackup()
         return try {
             val location = backupCreatorFactory.create(isAutoBackup = isAutoBackup).backup(uri, options)
             if (!isAutoBackup) {
@@ -74,6 +85,7 @@ class BackupCreateJob(private val context: Context, workerParams: WorkerParamete
             Result.failure()
         } finally {
             context.cancelNotification(Notifications.ID_BACKUP_PROGRESS)
+            libraryJobProgress.finishBackup()
         }
     }
 

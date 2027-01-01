@@ -1,93 +1,131 @@
 package eu.kanade.tachiyomi.ui.download.anime
 
-import android.view.LayoutInflater
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.ViewCompat
-import androidx.core.view.updatePadding
-import androidx.recyclerview.widget.LinearLayoutManager
-import eu.kanade.tachiyomi.databinding.DownloadListBinding
-import kotlinx.coroutines.CoroutineScope
-import tachiyomi.core.common.util.lang.launchUI
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import eu.kanade.presentation.download.AnimeDownloadQueueSummaryCard
+import eu.kanade.presentation.download.DownloadQueueList
+import eu.kanade.tachiyomi.ui.download.DownloadQueueEntry
+import eu.kanade.tachiyomi.ui.download.DownloadQueueSection
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.i18n.tail.TLMR
+import tachiyomi.presentation.core.components.material.padding
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
-import kotlin.math.roundToInt
 
 @Composable
 fun AnimeDownloadQueueScreen(
     contentPadding: PaddingValues,
-    scope: CoroutineScope,
     viewModel: AnimeDownloadQueueViewModel,
-    downloadList: List<AnimeDownloadHeaderItem>,
+    downloadList: List<DownloadQueueSection>,
     nestedScrollConnection: NestedScrollConnection,
 ) {
-    Scaffold {
-        if (downloadList.isEmpty()) {
-            EmptyScreen(
-                stringRes = MR.strings.information_no_downloads,
-                modifier = Modifier.padding(contentPadding),
-            )
-            return@Scaffold
-        }
-
-        val density = LocalDensity.current
-        val layoutDirection = LocalLayoutDirection.current
-        val left = with(density) { contentPadding.calculateLeftPadding(layoutDirection).toPx().roundToInt() }
-        val top = with(density) { contentPadding.calculateTopPadding().toPx().roundToInt() }
-        val right = with(density) { contentPadding.calculateRightPadding(layoutDirection).toPx().roundToInt() }
-        val bottom = with(density) { contentPadding.calculateBottomPadding().toPx().roundToInt() }
-
-        Box(modifier = Modifier.nestedScroll(nestedScrollConnection)) {
-            AndroidView(
-                modifier = Modifier.fillMaxWidth(),
-                factory = { context ->
-                    viewModel.controllerBinding = DownloadListBinding.inflate(
-                        LayoutInflater.from(context),
-                    )
-                    viewModel.adapter = AnimeDownloadAdapter(viewModel.listener)
-                    viewModel.controllerBinding.root.adapter = viewModel.adapter
-                    viewModel.adapter?.isHandleDragEnabled = true
-                    viewModel.controllerBinding.root.layoutManager = LinearLayoutManager(
-                        context,
-                    )
-
-                    ViewCompat.setNestedScrollingEnabled(viewModel.controllerBinding.root, true)
-
-                    scope.launchUI {
-                        viewModel.getDownloadStatusFlow()
-                            .collect(viewModel::onStatusChange)
-                    }
-                    scope.launchUI {
-                        viewModel.getDownloadProgressFlow()
-                            .collect(viewModel::onUpdateDownloadedPages)
-                    }
-
-                    viewModel.controllerBinding.root
+    if (downloadList.isEmpty()) {
+        EmptyScreen(
+            stringRes = MR.strings.information_no_downloads,
+            modifier = Modifier.padding(contentPadding),
+        )
+    } else {
+        val queueProgress by viewModel.queueProgress.collectAsStateWithLifecycle()
+        Column {
+            queueProgress.summary?.let { AnimeDownloadQueueSummaryCard(it) }
+            DownloadQueueList(
+                sections = downloadList,
+                lazyListState = rememberLazyListState(),
+                contentPadding = contentPadding,
+                onReorder = { entries ->
+                    viewModel.reorder(entries.map { (it as DownloadQueueEntry.Anime).download })
                 },
-                update = {
-                    viewModel.controllerBinding.root
-                        .updatePadding(
-                            left = left,
-                            top = top,
-                            right = right,
-                            bottom = bottom,
-                        )
-
-                    viewModel.adapter?.updateDataSet(downloadList)
+                onMove = { entry, toTop -> viewModel.move((entry as DownloadQueueEntry.Anime).download, toTop) },
+                onMoveSeries = { entry, toTop ->
+                    viewModel.moveSeries((entry as DownloadQueueEntry.Anime).download, toTop)
                 },
+                onCancel = { viewModel.cancel(listOf((it as DownloadQueueEntry.Anime).download)) },
+                onCancelSeries = { viewModel.cancelSeries((it as DownloadQueueEntry.Anime).download) },
+                animeItemState = { episodeId -> queueProgress.items[episodeId] },
+                modifier = Modifier.nestedScroll(nestedScrollConnection),
+                onPause = { viewModel.pause((it as DownloadQueueEntry.Anime).download) },
+                onResume = { viewModel.resume((it as DownloadQueueEntry.Anime).download) },
+                onRetry = { viewModel.retry((it as DownloadQueueEntry.Anime).download) },
+                onRetryWithOtherVideo = { viewModel.showOtherVideos((it as DownloadQueueEntry.Anime).download) },
             )
         }
     }
+
+    val otherVideos by viewModel.otherVideos.collectAsStateWithLifecycle()
+    otherVideos?.let {
+        OtherVideosDialog(
+            otherVideos = it,
+            onSelect = viewModel::retryWithVideo,
+            onDismissRequest = viewModel::dismissOtherVideos,
+        )
+    }
+}
+
+@Composable
+private fun OtherVideosDialog(
+    otherVideos: AnimeDownloadQueueViewModel.OtherVideos,
+    onSelect: (AnimeDownloadQueueViewModel.OtherVideo) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text(stringResource(TLMR.strings.action_retry_with_other_video)) },
+        text = {
+            val videos = otherVideos.videos
+            when {
+                videos == null -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+
+                videos.isEmpty() -> Text(otherVideos.error ?: stringResource(TLMR.strings.download_no_other_videos))
+
+                else -> Column {
+                    Text(
+                        text = otherVideos.download.episode.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    LazyColumn {
+                        items(videos) { video ->
+                            Text(
+                                text = video.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(video) }
+                                    .padding(vertical = MaterialTheme.padding.medium),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
 }

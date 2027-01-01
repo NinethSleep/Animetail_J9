@@ -159,7 +159,6 @@
   <string name="cast_not_connected">Casting non connecté</string>
   <string name="cast_video_added_to_queue">Vidéo ajoutée à la file d\'attente</string>
   <string name="cast_error_loading">Erreur lors du chargement de la vidéo depuis le casting</string>
-  <string name="server_local_notification_casting">Le serveur local est en cours d\'exécution. Appuyez pour l\'arrêter.</string>
   <string name="server_local_notification_channel_description">Canal de notification du serveur local</string>
   <string name="eh_autoscroll">Défilement automatique</string>
   <string name="eh_retry_all">Réessayer tout</string>
@@ -190,12 +189,6 @@
   <string name="pref_discord_show_progress_summary">Afficher la progression de l\'épisode/chapitre en cours</string>
   <string name="pref_discord_show_timestamp">Afficher l\'heure</string>
   <string name="pref_discord_show_timestamp_summary">Afficher le temps écoulé/restant</string>
-  <string name="pref_discord_show_buttons">Afficher les boutons</string>
-  <string name="pref_discord_show_buttons_summary">Afficher les boutons pour télécharger l\'application ou rejoindre le serveur Discord</string>
-  <string name="pref_discord_show_download_button">Afficher le bouton de téléchargement</string>
-  <string name="pref_discord_show_download_button_summary">Affiche un bouton pour télécharger l\'application</string>
-  <string name="pref_discord_show_discord_button">Afficher le bouton Discord</string>
-  <string name="pref_discord_show_discord_button_summary">Affiche un bouton pour rejoindre le serveur Discord</string>
   <string name="cast_queue_title">File d\'attente de lecture</string>
   <string name="action_clear_queue">Vider la file d\'attente</string>
   <string name="cast_remove_from_queue">Retirer de la file d\'attente</string>

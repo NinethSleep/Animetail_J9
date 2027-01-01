@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +63,6 @@ import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
 import aniyomi.domain.anime.SeasonAnime
 import aniyomi.domain.anime.SeasonDisplayMode
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.entries.anime.model.episodesFiltered
 import eu.kanade.domain.entries.anime.model.seasonsFiltered
 import eu.kanade.domain.source.service.SourcePreferences
@@ -89,16 +89,20 @@ import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.anime.AnimeDownloadProvider
 import eu.kanade.tachiyomi.data.download.anime.model.AnimeDownload
+import eu.kanade.tachiyomi.data.download.anime.model.EpisodeDownloadProgress
 import eu.kanade.tachiyomi.source.anime.getNameForAnimeInfo
-import eu.kanade.tachiyomi.ui.browse.anime.extension.details.AnimeSourcePreferencesScreen
+import eu.kanade.tachiyomi.ui.browse.anime.extension.details.SourceHosterPriorityDialog
 import eu.kanade.tachiyomi.ui.entries.anime.AnimeSeasonItem
 import eu.kanade.tachiyomi.ui.entries.anime.AnimeViewModel
 import eu.kanade.tachiyomi.ui.entries.anime.EpisodeList
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import kotlinx.coroutines.delay
 import mihon.app.di.appGraph
+import mihon.core.navigation.AnimeSourcePreferencesRoute
+import mihon.core.navigation.LocalNavigator
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.items.episode.model.Episode
@@ -119,9 +123,6 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.presentation.core.util.shouldExpandFAB
 import tachiyomi.source.local.entries.anime.isLocal
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
-import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.TimeUnit
 import kotlin.time.Instant
 
@@ -169,6 +170,9 @@ fun AnimeScreen(
     onEditInfoClicked: () -> Unit,
     // SY <--
     changeAnimeSkipIntro: (() -> Unit)?,
+    changeAnimeAudioLanguage: (() -> Unit)?,
+    changeAnimeAutoDownload: (() -> Unit)?,
+    onDetectOpeningsEndingsClicked: (() -> Unit)?,
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Episode>, bookmarked: Boolean) -> Unit,
@@ -177,6 +181,10 @@ fun AnimeScreen(
     onMarkPreviousAsSeenClicked: (Episode) -> Unit,
     onMultiDeleteClicked: (List<Episode>) -> Unit,
     onSetDateClicked: (List<Episode>) -> Unit,
+    onMultiCastClicked: ((List<Episode>) -> Unit)?,
+    castConnected: Boolean,
+    onCastClicked: (() -> Unit)?,
+    castMiniPlayer: (@Composable () -> Unit)?,
 
     // For episode swipe
     onEpisodeSwipe: (EpisodeList.Item, LibraryPreferences.EpisodeSwipeAction) -> Unit,
@@ -199,6 +207,7 @@ fun AnimeScreen(
     onRelatedAnimeClick: (Anime) -> Unit,
     onRelatedAnimeLongClick: (Anime) -> Unit,
     // KMK <--
+    downloadProgressProvider: (Long) -> EpisodeDownloadProgress = { EpisodeDownloadProgress() },
 ) {
     val context = LocalContext.current
     val onCopyTagToClipboard: (tag: String) -> Unit = {
@@ -207,10 +216,20 @@ fun AnimeScreen(
         }
     }
 
-    val navigator = LocalNavigator.currentOrThrow
+    val navigator = LocalNavigator.current
     val onSettingsClicked: (() -> Unit)? = {
-        navigator.push(AnimeSourcePreferencesScreen(state.source.id))
+        navigator.push(AnimeSourcePreferencesRoute(state.source.id, state.anime.id))
     }.takeIf { state.source is ConfigurableAnimeSource }
+
+    var showHosterPriority by rememberSaveable(state.source.id) { mutableStateOf(false) }
+    if (showHosterPriority) {
+        SourceHosterPriorityDialog(state.source.id, onDismissRequest = { showHosterPriority = false })
+    }
+    val onHosterPriorityClicked = if (state.source is AnimeHttpSource) {
+        { showHosterPriority = true }
+    } else {
+        null
+    }
 
     if (!isTabletUi) {
         AnimeScreenSmallImpl(
@@ -227,6 +246,7 @@ fun AnimeScreen(
             navigateUp = navigateUp,
             onEpisodeClicked = onEpisodeClicked,
             onDownloadEpisode = onDownloadEpisode,
+            downloadProgressProvider = downloadProgressProvider,
             onAddToLibraryClicked = onAddToLibraryClicked,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
@@ -248,17 +268,25 @@ fun AnimeScreen(
             onEditInfoClicked = onEditInfoClicked,
             // SY <--
             changeAnimeSkipIntro = changeAnimeSkipIntro,
+            changeAnimeAudioLanguage = changeAnimeAudioLanguage,
+            changeAnimeAutoDownload = changeAnimeAutoDownload,
+            onDetectOpeningsEndingsClicked = onDetectOpeningsEndingsClicked,
             onMultiBookmarkClicked = onMultiBookmarkClicked,
             onMultiFillermarkClicked = onMultiFillermarkClicked,
             onMultiMarkAsSeenClicked = onMultiMarkAsSeenClicked,
             onMarkPreviousAsSeenClicked = onMarkPreviousAsSeenClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
             onSetDateClicked = onSetDateClicked,
+            onMultiCastClicked = onMultiCastClicked,
+            castConnected = castConnected,
+            onCastClicked = onCastClicked,
+            castMiniPlayer = castMiniPlayer,
             onEpisodeSwipe = onEpisodeSwipe,
             onEpisodeSelected = onEpisodeSelected,
             onAllEpisodeSelected = onAllEpisodeSelected,
             onInvertSelection = onInvertSelection,
             onSettingsClicked = onSettingsClicked,
+            onHosterPriorityClicked = onHosterPriorityClicked,
             onSeasonClicked = onSeasonClicked,
             onClickContinueWatching = onContinueWatchingClicked,
             onRelatedAnimeClicked = onRelatedAnimeClicked,
@@ -286,6 +314,7 @@ fun AnimeScreen(
             navigateUp = navigateUp,
             onEpisodeClicked = onEpisodeClicked,
             onDownloadEpisode = onDownloadEpisode,
+            downloadProgressProvider = downloadProgressProvider,
             onAddToLibraryClicked = onAddToLibraryClicked,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
@@ -302,6 +331,9 @@ fun AnimeScreen(
             onEditCategoryClicked = onEditCategoryClicked,
             onEditIntervalClicked = onEditFetchIntervalClicked,
             changeAnimeSkipIntro = changeAnimeSkipIntro,
+            changeAnimeAudioLanguage = changeAnimeAudioLanguage,
+            changeAnimeAutoDownload = changeAnimeAutoDownload,
+            onDetectOpeningsEndingsClicked = onDetectOpeningsEndingsClicked,
             onMigrateClicked = onMigrateClicked,
             onEditNotesClicked = onEditNotesClicked,
             // SY -->
@@ -313,11 +345,16 @@ fun AnimeScreen(
             onMarkPreviousAsSeenClicked = onMarkPreviousAsSeenClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
             onSetDateClicked = onSetDateClicked,
+            onMultiCastClicked = onMultiCastClicked,
+            castConnected = castConnected,
+            onCastClicked = onCastClicked,
+            castMiniPlayer = castMiniPlayer,
             onEpisodeSwipe = onEpisodeSwipe,
             onEpisodeSelected = onEpisodeSelected,
             onAllEpisodeSelected = onAllEpisodeSelected,
             onInvertSelection = onInvertSelection,
             onSettingsClicked = onSettingsClicked,
+            onHosterPriorityClicked = onHosterPriorityClicked,
             onSeasonClicked = onSeasonClicked,
             onClickContinueWatching = onContinueWatchingClicked,
             onRelatedAnimeClicked = onRelatedAnimeClicked,
@@ -378,7 +415,11 @@ private fun AnimeScreenSmallImpl(
     onEditInfoClicked: () -> Unit,
     // SY <--
     changeAnimeSkipIntro: (() -> Unit)?,
+    changeAnimeAudioLanguage: (() -> Unit)?,
+    changeAnimeAutoDownload: (() -> Unit)?,
+    onDetectOpeningsEndingsClicked: (() -> Unit)?,
     onSettingsClicked: (() -> Unit)?,
+    onHosterPriorityClicked: (() -> Unit)?,
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Episode>, bookmarked: Boolean) -> Unit,
@@ -387,6 +428,10 @@ private fun AnimeScreenSmallImpl(
     onMarkPreviousAsSeenClicked: (Episode) -> Unit,
     onMultiDeleteClicked: (List<Episode>) -> Unit,
     onSetDateClicked: (List<Episode>) -> Unit,
+    onMultiCastClicked: ((List<Episode>) -> Unit)?,
+    castConnected: Boolean,
+    onCastClicked: (() -> Unit)?,
+    castMiniPlayer: (@Composable () -> Unit)?,
 
     // For episode swipe
     onEpisodeSwipe: (EpisodeList.Item, LibraryPreferences.EpisodeSwipeAction) -> Unit,
@@ -409,6 +454,7 @@ private fun AnimeScreenSmallImpl(
     onRelatedAnimeClick: (Anime) -> Unit,
     onRelatedAnimeLongClick: (Anime) -> Unit,
     // KMK <--
+    downloadProgressProvider: (Long) -> EpisodeDownloadProgress = { EpisodeDownloadProgress() },
 ) {
     val density = LocalDensity.current
     val offsetGridPaddingPx = with(density) { GRID_PADDING.roundToPx() }
@@ -421,8 +467,8 @@ private fun AnimeScreenSmallImpl(
     val listItem = remember(state) { state.episodeListItems }
     val hasFilters = remember(state) {
         when (state.anime.fetchType) {
-            FetchType.Seasons -> state.anime.seasonsFiltered()
-            FetchType.Episodes -> state.anime.episodesFiltered()
+            FetchType.Seasons -> state.anime.seasonsFiltered(state.downloadedOnly)
+            FetchType.Episodes -> state.anime.episodesFiltered(state.downloadedOnly)
         }
     }
 
@@ -482,6 +528,8 @@ private fun AnimeScreenSmallImpl(
                     onClickFilter = onFilterClicked,
                     onClickShare = onShareClicked,
                     onClickDownload = onDownloadActionClicked,
+                    castConnected = castConnected,
+                    onClickCast = onCastClicked,
                     onClickEditCategory = onEditCategoryClicked,
                     onClickRefresh = onRefresh,
                     onClickMigrate = onMigrateClicked,
@@ -496,7 +544,11 @@ private fun AnimeScreenSmallImpl(
                     },
                     // KMK <--
                     onClickSettings = onSettingsClicked,
+                    onClickHosterPriority = onHosterPriorityClicked,
                     changeAnimeSkipIntro = changeAnimeSkipIntro,
+                    changeAnimeAudioLanguage = changeAnimeAudioLanguage,
+                    changeAnimeAutoDownload = changeAnimeAutoDownload,
+                    onClickDetectOpeningsEndings = onDetectOpeningsEndingsClicked,
                     actionModeCounter = selectedEpisodeCount,
                     onCancelActionMode = { onAllEpisodeSelected(false) },
                     onSelectAll = { onAllEpisodeSelected(true) },
@@ -511,19 +563,22 @@ private fun AnimeScreenSmallImpl(
                 val selectedEpisodes = remember(episodes) {
                     episodes.filter { it.selected }
                 }
-                SharedAnimeBottomActionMenu(
-                    selected = selectedEpisodes,
-                    onEpisodeClicked = onEpisodeClicked,
-                    onMultiBookmarkClicked = onMultiBookmarkClicked,
-                    onMultiFillermarkClicked = onMultiFillermarkClicked,
-                    onMultiMarkAsSeenClicked = onMultiMarkAsSeenClicked,
-                    onMarkPreviousAsSeenClicked = onMarkPreviousAsSeenClicked,
-                    onDownloadEpisode = onDownloadEpisode,
-                    onMultiDeleteClicked = onMultiDeleteClicked,
-                    onSetDateClicked = onSetDateClicked,
-                    fillFraction = 1f,
-                    alwaysUseExternalPlayer = alwaysUseExternalPlayer,
-                )
+                WithCastMiniPlayer(castMiniPlayer.takeIf { selectedEpisodes.isEmpty() }) {
+                    SharedAnimeBottomActionMenu(
+                        selected = selectedEpisodes,
+                        onEpisodeClicked = onEpisodeClicked,
+                        onMultiBookmarkClicked = onMultiBookmarkClicked,
+                        onMultiFillermarkClicked = onMultiFillermarkClicked,
+                        onMultiMarkAsSeenClicked = onMultiMarkAsSeenClicked,
+                        onMarkPreviousAsSeenClicked = onMarkPreviousAsSeenClicked,
+                        onDownloadEpisode = onDownloadEpisode,
+                        onMultiDeleteClicked = onMultiDeleteClicked,
+                        onSetDateClicked = onSetDateClicked,
+                        onMultiCastClicked = onMultiCastClicked,
+                        fillFraction = 1f,
+                        alwaysUseExternalPlayer = alwaysUseExternalPlayer,
+                    )
+                }
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             floatingActionButton = {
@@ -586,7 +641,7 @@ private fun AnimeScreenSmallImpl(
                             isTabletUi = false,
                             appBarPadding = topPadding,
                             anime = state.anime,
-                            sourceName = remember { state.source.getNameForAnimeInfo() },
+                            source = remember { state.source },
                             isStubSource = remember { state.source is StubAnimeSource },
                             onCoverClick = onCoverClicked,
                             doSearch = onSearch,
@@ -624,7 +679,7 @@ private fun AnimeScreenSmallImpl(
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         ExpandableAnimeDescription(
-                            defaultExpandState = state.isFromSource,
+                            defaultExpandState = false,
                             description = state.anime.description,
                             tagsProvider = { state.anime.genre },
                             notes = state.anime.notes,
@@ -803,6 +858,7 @@ private fun AnimeScreenSmallImpl(
                                 episodeSwipeEndAction = episodeSwipeEndAction,
                                 onEpisodeClicked = onEpisodeClicked,
                                 onDownloadEpisode = onDownloadEpisode,
+                                downloadProgressProvider = downloadProgressProvider,
                                 onEpisodeSelected = onEpisodeSelected,
                                 onEpisodeSwipe = onEpisodeSwipe,
                                 itemModifier = Modifier.ignorePadding(offsetGridPaddingPx),
@@ -860,7 +916,11 @@ fun AnimeScreenLargeImpl(
     onEditInfoClicked: () -> Unit,
     // SY <--
     changeAnimeSkipIntro: (() -> Unit)?,
+    changeAnimeAudioLanguage: (() -> Unit)?,
+    changeAnimeAutoDownload: (() -> Unit)?,
+    onDetectOpeningsEndingsClicked: (() -> Unit)?,
     onSettingsClicked: (() -> Unit)?,
+    onHosterPriorityClicked: (() -> Unit)?,
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Episode>, bookmarked: Boolean) -> Unit,
@@ -869,6 +929,10 @@ fun AnimeScreenLargeImpl(
     onMarkPreviousAsSeenClicked: (Episode) -> Unit,
     onMultiDeleteClicked: (List<Episode>) -> Unit,
     onSetDateClicked: (List<Episode>) -> Unit,
+    onMultiCastClicked: ((List<Episode>) -> Unit)?,
+    castConnected: Boolean,
+    onCastClicked: (() -> Unit)?,
+    castMiniPlayer: (@Composable () -> Unit)?,
 
     // For swipe actions
     onEpisodeSwipe: (EpisodeList.Item, LibraryPreferences.EpisodeSwipeAction) -> Unit,
@@ -891,6 +955,7 @@ fun AnimeScreenLargeImpl(
     onRelatedAnimeClick: (Anime) -> Unit,
     onRelatedAnimeLongClick: (Anime) -> Unit,
     // KMK <--
+    downloadProgressProvider: (Long) -> EpisodeDownloadProgress = { EpisodeDownloadProgress() },
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
@@ -919,8 +984,8 @@ fun AnimeScreenLargeImpl(
     val itemListState = rememberLazyGridState()
     val hasFilters = remember(state) {
         when (state.anime.fetchType) {
-            FetchType.Seasons -> state.anime.seasonsFiltered()
-            FetchType.Episodes -> state.anime.episodesFiltered()
+            FetchType.Seasons -> state.anime.seasonsFiltered(state.downloadedOnly)
+            FetchType.Episodes -> state.anime.episodesFiltered(state.downloadedOnly)
         }
     }
 
@@ -952,6 +1017,8 @@ fun AnimeScreenLargeImpl(
                     onClickFilter = onFilterButtonClicked,
                     onClickShare = onShareClicked,
                     onClickDownload = onDownloadActionClicked,
+                    castConnected = castConnected,
+                    onClickCast = onCastClicked,
                     onClickEditCategory = onEditCategoryClicked,
                     onClickRefresh = onRefresh,
                     onClickMigrate = onMigrateClicked,
@@ -967,7 +1034,11 @@ fun AnimeScreenLargeImpl(
                     },
                     // KMK <--
                     onClickSettings = onSettingsClicked,
+                    onClickHosterPriority = onHosterPriorityClicked,
                     changeAnimeSkipIntro = changeAnimeSkipIntro,
+                    changeAnimeAudioLanguage = changeAnimeAudioLanguage,
+                    changeAnimeAutoDownload = changeAnimeAutoDownload,
+                    onClickDetectOpeningsEndings = onDetectOpeningsEndingsClicked,
                     actionModeCounter = selectedChapterCount,
                     onSelectAll = { onAllEpisodeSelected(true) },
                     onInvertSelection = { onInvertSelection() },
@@ -977,13 +1048,12 @@ fun AnimeScreenLargeImpl(
                 )
             },
             bottomBar = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.BottomEnd,
-                ) {
-                    val selectedEpisodes = remember(episodes) {
-                        episodes.filter { it.selected }
-                    }
+                val selectedEpisodes = remember(episodes) {
+                    episodes.filter { it.selected }
+                }
+                // Aligned by its own modifier: a wrapper would always be laid out, and the scaffold then drops the
+                // navigation bar inset under the FAB
+                WithCastMiniPlayer(castMiniPlayer.takeIf { selectedEpisodes.isEmpty() }) {
                     SharedAnimeBottomActionMenu(
                         selected = selectedEpisodes,
                         onEpisodeClicked = onEpisodeClicked,
@@ -994,8 +1064,12 @@ fun AnimeScreenLargeImpl(
                         onDownloadEpisode = onDownloadEpisode,
                         onMultiDeleteClicked = onMultiDeleteClicked,
                         onSetDateClicked = onSetDateClicked,
+                        onMultiCastClicked = onMultiCastClicked,
                         fillFraction = 0.5f,
                         alwaysUseExternalPlayer = alwaysUseExternalPlayer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentWidth(Alignment.End),
                     )
                 }
             },
@@ -1052,7 +1126,7 @@ fun AnimeScreenLargeImpl(
                                 isTabletUi = true,
                                 appBarPadding = contentPadding.calculateTopPadding(),
                                 anime = state.anime,
-                                sourceName = remember { state.source.getNameForAnimeInfo() },
+                                source = remember { state.source },
                                 isStubSource = remember { state.source is StubAnimeSource },
                                 onCoverClick = onCoverClicked,
                                 doSearch = onSearch,
@@ -1252,6 +1326,7 @@ fun AnimeScreenLargeImpl(
                                         episodeSwipeEndAction = episodeSwipeEndAction,
                                         onEpisodeClicked = onEpisodeClicked,
                                         onDownloadEpisode = onDownloadEpisode,
+                                        downloadProgressProvider = downloadProgressProvider,
                                         onEpisodeSelected = onEpisodeSelected,
                                         onEpisodeSwipe = onEpisodeSwipe,
                                         itemModifier = Modifier.ignorePadding(offsetGridPaddingPx),
@@ -1267,6 +1342,19 @@ fun AnimeScreenLargeImpl(
     }
 }
 
+// Laid out only with a mini player: an empty wrapper still takes the bottom bar slot.
+@Composable
+private fun WithCastMiniPlayer(castMiniPlayer: (@Composable () -> Unit)?, content: @Composable () -> Unit) {
+    if (castMiniPlayer == null) {
+        content()
+        return
+    }
+    Column {
+        castMiniPlayer()
+        content()
+    }
+}
+
 @Composable
 private fun SharedAnimeBottomActionMenu(
     selected: List<EpisodeList.Item>,
@@ -1278,6 +1366,7 @@ private fun SharedAnimeBottomActionMenu(
     onDownloadEpisode: ((List<EpisodeList.Item>, EpisodeDownloadAction) -> Unit)?,
     onMultiDeleteClicked: (List<Episode>) -> Unit,
     onSetDateClicked: (List<Episode>) -> Unit,
+    onMultiCastClicked: ((List<Episode>) -> Unit)?,
     fillFraction: Float,
     alwaysUseExternalPlayer: Boolean,
     modifier: Modifier = Modifier,
@@ -1325,6 +1414,7 @@ private fun SharedAnimeBottomActionMenu(
         onSetDateClicked = {
             onSetDateClicked(selected.fastMap { it.episode })
         },
+        onCastClicked = onMultiCastClicked?.let { cast -> { cast(selected.fastMap { it.episode }) } },
         isManga = false,
     )
 }
@@ -1369,6 +1459,7 @@ private fun LazyGridScope.sharedEpisodeItems(
     episodeSwipeEndAction: LibraryPreferences.EpisodeSwipeAction,
     onEpisodeClicked: (Episode, Boolean) -> Unit,
     onDownloadEpisode: ((List<EpisodeList.Item>, EpisodeDownloadAction) -> Unit)?,
+    downloadProgressProvider: (Long) -> EpisodeDownloadProgress = { EpisodeDownloadProgress() },
     onEpisodeSelected: (EpisodeList.Item, Boolean, Boolean, Boolean) -> Unit,
     onEpisodeSwipe: (EpisodeList.Item, LibraryPreferences.EpisodeSwipeAction) -> Unit,
     itemModifier: Modifier = Modifier,
@@ -1398,12 +1489,16 @@ private fun LazyGridScope.sharedEpisodeItems(
 
             is EpisodeList.Item -> {
                 // AM (FILE_SIZE) -->
-                var fileSizeAsync: Long? by remember { mutableStateOf(episodeItem.fileSize) }
                 val isEpisodeDownloaded = episodeItem.downloadState == AnimeDownload.State.DOWNLOADED
+                // Keyed on the download state: a deleted or re-downloaded episode has a different file
+                var fileSizeAsync: Long? by remember(episodeItem.id, episodeItem.downloadState) {
+                    mutableStateOf(episodeItem.fileSize)
+                }
                 if (isEpisodeDownloaded && showFileSize && fileSizeAsync == null) {
+                    val context = LocalContext.current
                     LaunchedEffect(episodeItem, Unit) {
                         fileSizeAsync = withIOContext {
-                            animeDownloadProvider.getEpisodeFileSize(
+                            context.appGraph.animeDownloadProvider.getEpisodeFileSize(
                                 episodeItem.episode.name,
                                 episodeItem.episode.url,
                                 episodeItem.episode.scanlator,
@@ -1453,7 +1548,7 @@ private fun LazyGridScope.sharedEpisodeItems(
                     isAnyEpisodeSelected = isAnyEpisodeSelected,
                     downloadIndicatorEnabled = !isAnyEpisodeSelected && !anime.isLocal(),
                     downloadStateProvider = { episodeItem.downloadState },
-                    downloadProgressProvider = { episodeItem.downloadProgress },
+                    downloadProgressProvider = { downloadProgressProvider(episodeItem.id) },
                     episodeSwipeStartAction = episodeSwipeStartAction,
                     episodeSwipeEndAction = episodeSwipeEndAction,
                     onLongClick = {
@@ -1539,7 +1634,3 @@ private fun Modifier.ignorePadding(gridPadding: Int) = layout { measurable, cons
         placeable.placeRelative(0, 0)
     }
 }
-
-// AM (FILE_SIZE) -->
-private val animeDownloadProvider: AnimeDownloadProvider by injectLazy()
-// <-- AM (FILE_SIZE)

@@ -45,6 +45,9 @@ object AnimeMapper {
         cast: List<eu.kanade.tachiyomi.animesource.model.Credit>?,
         memo: JsonObject,
         notes: String,
+        audioLanguage: String,
+        originalLanguage: String,
+        autoDownload: Long,
     ): Anime = Anime(
         id = id,
         source = source,
@@ -81,6 +84,9 @@ object AnimeMapper {
         seasonNumber = seasonNumber,
         seasonSourceOrder = seasonSourceOrder,
         memo = memo,
+        audioLanguage = audioLanguage,
+        originalLanguage = originalLanguage,
+        autoDownload = autoDownload,
     )
 
     fun mapLibraryAnime(
@@ -118,6 +124,9 @@ object AnimeMapper {
         cast: List<eu.kanade.tachiyomi.animesource.model.Credit>?,
         memo: JsonObject,
         notes: String,
+        audioLanguage: String,
+        originalLanguage: String,
+        autoDownload: Long,
         totalCount: Long,
         seenCount: Double,
         latestUpload: Long,
@@ -162,6 +171,9 @@ object AnimeMapper {
             cast,
             memo,
             notes,
+            audioLanguage,
+            originalLanguage,
+            autoDownload,
         ),
         category = category,
         totalCount = totalCount,
@@ -208,6 +220,9 @@ object AnimeMapper {
         cast: List<eu.kanade.tachiyomi.animesource.model.Credit>?,
         memo: JsonObject,
         notes: String,
+        audioLanguage: String,
+        originalLanguage: String,
+        autoDownload: Long,
         totalCount: Long,
         seenCount: Double,
         latestUpload: Long,
@@ -251,6 +266,9 @@ object AnimeMapper {
             cast,
             memo,
             notes,
+            audioLanguage,
+            originalLanguage,
+            autoDownload,
         ),
         totalCount = totalCount,
         seenCount = seenCount.toLong(),
@@ -296,6 +314,9 @@ object AnimeMapper {
         cast: List<eu.kanade.tachiyomi.animesource.model.Credit>?,
         memo: JsonObject,
         notes: String,
+        audioLanguage: String,
+        originalLanguage: String,
+        autoDownload: Long,
         name: String,
     ): Pair<String, Anime> = name to mapAnime(
         id,
@@ -332,6 +353,9 @@ object AnimeMapper {
         cast,
         memo,
         notes,
+        audioLanguage,
+        originalLanguage,
+        autoDownload,
     )
 
     fun mapDeletableAnime(

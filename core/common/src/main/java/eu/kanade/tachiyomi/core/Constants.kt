@@ -25,5 +25,7 @@ object Constants {
     const val SHORTCUT_ANIMEEXTENSIONS = "eu.kanade.tachiyomi.ANIMEEXTENSIONS"
     const val SHORTCUT_EXTENSIONS = "eu.kanade.tachiyomi.EXTENSIONS"
     const val SHORTCUT_ANIME_DOWNLOADS = "eu.kanade.tachiyomi.SHOW_ANIME_DOWNLOADS"
+    const val SHORTCUT_ANIME_STORAGE = "eu.kanade.tachiyomi.SHOW_ANIME_STORAGE"
+    const val SHORTCUT_SUBTITLE_SETTINGS = "eu.kanade.tachiyomi.SHOW_SUBTITLE_SETTINGS"
     const val SHORTCUT_DOWNLOADS = "eu.kanade.tachiyomi.SHOW_DOWNLOADS"
 }

@@ -266,7 +266,6 @@
     <string name="migrate">Куҫар</string>
     <string name="migration_selection_prompt">Куҫарма ҫӑл куҫ суйла</string>
     <string name="migration_dialog_what_to_include">Хушма пӗлӗмсене суйла</string>
-    <string name="recent_manga_time">%1$s-мӗш сыпӑка %2$s</string>
     <string name="updating_library">Вулавӑша ҫӗнетни</string>
     <string name="loader_not_implemented_error">Ҫӑл куҫ тупӑнман</string>
     <string name="page_list_empty_error">Пӗр ел те тупӑнман</string>
@@ -315,8 +314,7 @@
     <string name="chapter_downloading_progress">Тиенет (%1$d/%2$d)</string>
     <string name="snack_add_to_library">Манкка вулавăша хушмалла-и?</string>
     <string name="source_not_installed">Ҫӑл куҫа лартман: %1$s</string>
-    <string name="copied_to_clipboard">Пайлашу буфере ӑтавланӑ:
-\n%1$s</string>
+    <string name="copied_to_clipboard">Пайлашу буфере ӑтавланӑ: \n%1$s</string>
     <string name="delete_downloads_for_manga">Тиенӗ сыпӑксене катертмелле-и?</string>
     <string name="manga_info_collapse">Сахалрах</string>
     <string name="manga_info_expand">Ытларах</string>

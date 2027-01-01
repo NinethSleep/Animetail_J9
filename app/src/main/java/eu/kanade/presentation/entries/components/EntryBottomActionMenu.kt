@@ -23,18 +23,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Input
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.LabelOff
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.BookmarkAdd
-import androidx.compose.material.icons.outlined.BookmarkRemove
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.EditCalendar
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NewLabel
-import androidx.compose.material.icons.outlined.RemoveDone
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -49,10 +42,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,17 +55,25 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.EntryDownloadDropdownMenu
 import eu.kanade.presentation.entries.DownloadAction
 import eu.kanade.tachiyomi.R
-import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import mihon.app.di.appGraph
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.automirroredrounded.Label
+import mihon.icons.materialsymbols.rounded.BookmarkAdd
+import mihon.icons.materialsymbols.rounded.BookmarkRemove
+import mihon.icons.materialsymbols.rounded.Delete
+import mihon.icons.materialsymbols.rounded.DoneAll
+import mihon.icons.materialsymbols.rounded.Download
+import mihon.icons.materialsymbols.rounded.MoreVert
+import mihon.icons.materialsymbols.rounded.RemoveDone
+import mihon.icons.materialsymbols.rounded.SwapCalls
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
@@ -90,6 +93,7 @@ fun EntryBottomActionMenu(
     onExternalClicked: (() -> Unit)? = null,
     onInternalClicked: (() -> Unit)? = null,
     onSetDateClicked: (() -> Unit)? = null,
+    onCastClicked: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -97,7 +101,8 @@ fun EntryBottomActionMenu(
         exit = shrinkVertically(shrinkTowards = Alignment.Bottom),
     ) {
         val scope = rememberCoroutineScope()
-        val playerPreferences: PlayerPreferences = Injekt.get()
+        val context = LocalContext.current
+        val playerPreferences = remember(context) { context.appGraph.playerPreferences }
         Surface(
             modifier = modifier,
             shape = MaterialTheme.shapes.large.copy(
@@ -107,9 +112,7 @@ fun EntryBottomActionMenu(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             val haptic = LocalHapticFeedback.current
-            val confirm = remember {
-                mutableStateListOf(false, false, false, false, false, false, false, false, false, false, false, false)
-            }
+            val confirm = remember { List(13) { false }.toMutableStateList() }
             var resetJob by remember { mutableStateOf<Job?>(null) }
             val onLongClickItem: (Int) -> Unit = { toConfirmIndex ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -133,7 +136,7 @@ fun EntryBottomActionMenu(
                     val bookmark = if (isManga) MR.strings.action_bookmark else AYMR.strings.action_bookmark_episode
                     Button(
                         title = stringResource(bookmark),
-                        icon = Icons.Outlined.BookmarkAdd,
+                        icon = MaterialSymbols.Rounded.BookmarkAdd,
                         toConfirm = confirm[0],
                         onLongClick = { onLongClickItem(0) },
                         onClick = onBookmarkClicked,
@@ -147,7 +150,7 @@ fun EntryBottomActionMenu(
                     }
                     Button(
                         title = stringResource(removeBookmark),
-                        icon = Icons.Outlined.BookmarkRemove,
+                        icon = MaterialSymbols.Rounded.BookmarkRemove,
                         toConfirm = confirm[1],
                         onLongClick = { onLongClickItem(1) },
                         onClick = onRemoveBookmarkClicked,
@@ -175,7 +178,7 @@ fun EntryBottomActionMenu(
                     val viewed = if (isManga) MR.strings.action_mark_as_read else AYMR.strings.action_mark_as_seen
                     Button(
                         title = stringResource(viewed),
-                        icon = Icons.Outlined.DoneAll,
+                        icon = MaterialSymbols.Rounded.DoneAll,
                         toConfirm = confirm[4],
                         onLongClick = { onLongClickItem(4) },
                         onClick = onMarkAsViewedClicked,
@@ -185,7 +188,7 @@ fun EntryBottomActionMenu(
                     val unviewed = if (isManga) MR.strings.action_mark_as_unread else AYMR.strings.action_mark_as_unseen
                     Button(
                         title = stringResource(unviewed),
-                        icon = Icons.Outlined.RemoveDone,
+                        icon = MaterialSymbols.Rounded.RemoveDone,
                         toConfirm = confirm[5],
                         onLongClick = { onLongClickItem(5) },
                         onClick = onMarkAsUnviewedClicked,
@@ -208,7 +211,7 @@ fun EntryBottomActionMenu(
                 if (onDownloadClicked != null) {
                     Button(
                         title = stringResource(MR.strings.action_download),
-                        icon = Icons.Outlined.Download,
+                        icon = MaterialSymbols.Rounded.Download,
                         toConfirm = confirm[7],
                         onLongClick = { onLongClickItem(7) },
                         onClick = onDownloadClicked,
@@ -217,7 +220,7 @@ fun EntryBottomActionMenu(
                 if (onDeleteClicked != null) {
                     Button(
                         title = stringResource(MR.strings.action_delete),
-                        icon = Icons.Outlined.Delete,
+                        icon = MaterialSymbols.Rounded.Delete,
                         toConfirm = confirm[8],
                         onLongClick = { onLongClickItem(8) },
                         onClick = onDeleteClicked,
@@ -248,6 +251,15 @@ fun EntryBottomActionMenu(
                         toConfirm = confirm[11],
                         onLongClick = { onLongClickItem(11) },
                         onClick = onInternalClicked,
+                    )
+                }
+                if (!isManga && onCastClicked != null) {
+                    Button(
+                        title = stringResource(TLMR.strings.action_cast),
+                        icon = Icons.Outlined.Cast,
+                        toConfirm = confirm[12],
+                        onLongClick = { onLongClickItem(12) },
+                        onClick = onCastClicked,
                     )
                 }
             }
@@ -315,6 +327,7 @@ fun LibraryBottomActionMenu(
     // SY <--
     isManga: Boolean,
     modifier: Modifier = Modifier,
+    onCastClicked: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -354,7 +367,7 @@ fun LibraryBottomActionMenu(
             ) {
                 Button(
                     title = stringResource(MR.strings.action_move_category),
-                    icon = Icons.AutoMirrored.Outlined.Label,
+                    icon = MaterialSymbols.AutoMirroredRounded.Label,
                     toConfirm = confirm[0],
                     onLongClick = { onLongClickItem(0) },
                     onClick = onChangeCategoryClicked,
@@ -362,7 +375,7 @@ fun LibraryBottomActionMenu(
                 val viewed = if (isManga) MR.strings.action_mark_as_read else AYMR.strings.action_mark_as_seen
                 Button(
                     title = stringResource(viewed),
-                    icon = Icons.Outlined.DoneAll,
+                    icon = MaterialSymbols.Rounded.DoneAll,
                     toConfirm = confirm[1],
                     onLongClick = { onLongClickItem(1) },
                     onClick = onMarkAsViewedClicked,
@@ -370,7 +383,7 @@ fun LibraryBottomActionMenu(
                 val unviewed = if (isManga) MR.strings.action_mark_as_unread else AYMR.strings.action_mark_as_unseen
                 Button(
                     title = stringResource(unviewed),
-                    icon = Icons.Outlined.RemoveDone,
+                    icon = MaterialSymbols.Rounded.RemoveDone,
                     toConfirm = confirm[2],
                     onLongClick = { onLongClickItem(2) },
                     onClick = onMarkAsUnviewedClicked,
@@ -379,7 +392,7 @@ fun LibraryBottomActionMenu(
                     var downloadExpanded by remember { mutableStateOf(false) }
                     Button(
                         title = stringResource(MR.strings.action_download),
-                        icon = Icons.Outlined.Download,
+                        icon = MaterialSymbols.Rounded.Download,
                         toConfirm = confirm[3],
                         onLongClick = { onLongClickItem(3) },
                         onClick = { downloadExpanded = !downloadExpanded },
@@ -393,10 +406,19 @@ fun LibraryBottomActionMenu(
                         )
                     }
                 }
+                if (onCastClicked != null) {
+                    Button(
+                        title = stringResource(TLMR.strings.action_cast),
+                        icon = Icons.Outlined.Cast,
+                        toConfirm = confirm[4],
+                        onLongClick = { onLongClickItem(4) },
+                        onClick = onCastClicked,
+                    )
+                }
                 if (showOverflow) {
                     Button(
                         title = stringResource(MR.strings.label_more),
-                        icon = Icons.Outlined.MoreVert,
+                        icon = MaterialSymbols.Rounded.MoreVert,
                         toConfirm = false,
                         onLongClick = {},
                         onClick = { overflowExpanded = !overflowExpanded },

@@ -3,6 +3,7 @@ package eu.kanade.presentation.entries.anime.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -40,7 +41,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +52,7 @@ import coil3.request.crossfade
 import eu.kanade.presentation.entries.components.DotSeparatorText
 import eu.kanade.presentation.entries.components.ItemCover
 import eu.kanade.tachiyomi.data.download.anime.model.AnimeDownload
+import eu.kanade.tachiyomi.data.download.anime.model.EpisodeDownloadProgress
 import me.saket.swipe.SwipeableActionsBox
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.i18n.MR
@@ -77,7 +78,7 @@ fun AnimeEpisodeListItem(
     isAnyEpisodeSelected: Boolean,
     downloadIndicatorEnabled: Boolean,
     downloadStateProvider: () -> AnimeDownload.State,
-    downloadProgressProvider: () -> Int,
+    downloadProgressProvider: () -> EpisodeDownloadProgress,
     episodeSwipeStartAction: LibraryPreferences.EpisodeSwipeAction,
     episodeSwipeEndAction: LibraryPreferences.EpisodeSwipeAction,
     onLongClick: () -> Unit,
@@ -138,7 +139,7 @@ fun AnimeEpisodeListItem(
                     downloadStateProvider = downloadStateProvider,
                     downloadProgressProvider = downloadProgressProvider,
                     onDownloadClick = onDownloadClick,
-                    fileSize = fileSize ?: 0L, // AM (FILE_SIZE
+                    fileSize = fileSize, // AM (FILE_SIZE
 
                 )
                 return@Row
@@ -175,7 +176,7 @@ fun AnimeEpisodeListItem(
                                     downloadStateProvider = downloadStateProvider,
                                     downloadProgressProvider = downloadProgressProvider,
                                     onDownloadClick = onDownloadClick,
-                                    fileSize = fileSize ?: 0L, // AM (FILE_SIZE
+                                    fileSize = fileSize, // AM (FILE_SIZE
                                 )
                             }
                         }
@@ -208,7 +209,7 @@ fun AnimeEpisodeListItem(
                             downloadStateProvider = downloadStateProvider,
                             downloadProgressProvider = downloadProgressProvider,
                             onDownloadClick = onDownloadClick,
-                            fileSize = fileSize ?: 0L, // AM (FILE_SIZE
+                            fileSize = fileSize, // AM (FILE_SIZE
                         )
                     }
                 }
@@ -228,7 +229,7 @@ private fun RowScope.SimpleEpisodeListItemImpl(
     bookmark: Boolean,
     downloadIndicatorEnabled: Boolean,
     downloadStateProvider: () -> AnimeDownload.State,
-    downloadProgressProvider: () -> Int,
+    downloadProgressProvider: () -> EpisodeDownloadProgress,
     onDownloadClick: ((EpisodeDownloadAction) -> Unit)?,
     fileSize: Long?, // AM (FILE_SIZE
     modifier: Modifier = Modifier,
@@ -260,7 +261,7 @@ private fun RowScope.SimpleEpisodeListItemImpl(
         downloadStateProvider = downloadStateProvider,
         downloadProgressProvider = downloadProgressProvider,
         onDownloadClick = onDownloadClick,
-        fileSize = fileSize ?: 0L, // AM (FILE_SIZE
+        fileSize = fileSize, // AM (FILE_SIZE
     )
 }
 
@@ -373,17 +374,20 @@ private val swipeActionThreshold = 56.dp
 private fun EpisodeThumbnail(
     previewUrl: String?,
 ) {
-    val targetWidth = ((LocalConfiguration.current.screenWidthDp * 0.4f).coerceAtMost(250f))
     if (previewUrl != null) {
-        ItemCover.Thumb(
-            modifier = Modifier
-                .width(targetWidth.dp)
-                .padding(end = 8.dp),
-            data = ImageRequest.Builder(LocalContext.current)
-                .data(previewUrl)
-                .crossfade(true)
-                .build(),
-        )
+        // Size from the row, not the screen: in the two-pane layout the episode list only gets
+        // part of the screen, and a screen-based width leaves little room for the title and summary.
+        BoxWithConstraints {
+            ItemCover.Thumb(
+                modifier = Modifier
+                    .width(minOf(maxWidth * 0.4f, 250.dp))
+                    .padding(end = 8.dp),
+                data = ImageRequest.Builder(LocalContext.current)
+                    .data(previewUrl)
+                    .crossfade(true)
+                    .build(),
+            )
+        }
     }
 }
 
@@ -478,9 +482,9 @@ private fun BookmarkDownloadIcons(
     bookmark: Boolean,
     downloadIndicatorEnabled: Boolean,
     downloadStateProvider: () -> AnimeDownload.State,
-    downloadProgressProvider: () -> Int,
+    downloadProgressProvider: () -> EpisodeDownloadProgress,
     onDownloadClick: ((EpisodeDownloadAction) -> Unit)?,
-    fileSize: Long, // AM (FILE_SIZE
+    fileSize: Long?, // AM (FILE_SIZE
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (bookmark) {
@@ -494,6 +498,7 @@ private fun BookmarkDownloadIcons(
             )
         }
 
+        EpisodeConversionText(downloadProgressProvider)
         EpisodeDownloadIndicator(
             enabled = downloadIndicatorEnabled,
             modifier = Modifier
@@ -527,7 +532,7 @@ fun AnimeEpisodeListItemPreview() {
         isAnyEpisodeSelected = false,
         downloadIndicatorEnabled = true,
         downloadStateProvider = { AnimeDownload.State.NOT_DOWNLOADED },
-        downloadProgressProvider = { 0 },
+        downloadProgressProvider = { EpisodeDownloadProgress() },
         episodeSwipeStartAction = LibraryPreferences.EpisodeSwipeAction.Disabled,
         episodeSwipeEndAction = LibraryPreferences.EpisodeSwipeAction.Disabled,
         onLongClick = {},

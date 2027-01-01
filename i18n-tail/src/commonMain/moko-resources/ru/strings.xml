@@ -159,7 +159,6 @@
   <string name="cast_not_connected">Передача не подключена</string>
   <string name="cast_video_added_to_queue">Видео добавлено в очередь</string>
   <string name="cast_error_loading">Ошибка загрузки видео из Cast</string>
-  <string name="server_local_notification_casting">Локальный сервер запущен. Нажмите, чтобы остановить его.</string>
   <string name="server_local_notification_channel_description">Локальный канал уведомлений сервера</string>
   <string name="eh_autoscroll">Автопрокрутка</string>
   <string name="eh_retry_all">Повторить все</string>
@@ -192,12 +191,6 @@
   <string name="pref_discord_show_progress_summary">Показать текущую серию/главу прогресс</string>
   <string name="pref_discord_show_timestamp">Показать время</string>
   <string name="pref_discord_show_timestamp_summary">Показать старый/оставшееся время</string>
-  <string name="pref_discord_show_buttons">Показать кнопки</string>
-  <string name="pref_discord_show_buttons_summary">Отображать кнопки для загрузки приложения или присоединения к серверу Discord</string>
-  <string name="pref_discord_show_download_button">Показать кнопку загрузки</string>
-  <string name="pref_discord_show_download_button_summary">Отображает кнопку загрузки приложения</string>
-  <string name="pref_discord_show_discord_button">Показать кнопку Discord</string>
-  <string name="pref_discord_show_discord_button_summary">Отображает кнопку для присоединения к серверу Discord</string>
   <string name="cast_queue_title">Очередь воспроизведения</string>
   <string name="action_clear_queue">Очистить очередь</string>
   <string name="cast_remove_from_queue">Удалить из очереди</string>

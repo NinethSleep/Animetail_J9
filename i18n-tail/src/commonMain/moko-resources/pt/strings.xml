@@ -159,7 +159,6 @@
   <string name="cast_not_connected">Transmitir não conectado</string>
   <string name="cast_video_added_to_queue">Vídeo adicionado à fila</string>
   <string name="cast_error_loading">Erro ao carregar o vídeo do Cast</string>
-  <string name="server_local_notification_casting">O servidor local está em execução. Toque para pará-lo.</string>
   <string name="server_local_notification_channel_description">Canal de notificação do servidor local</string>
   <string name="eh_autoscroll">Autocroll</string>
   <string name="eh_retry_all">Repetir tudo</string>
@@ -190,12 +189,6 @@
   <string name="pref_discord_show_progress_summary">Exibir o progresso atual do episódio/capítulo</string>
   <string name="pref_discord_show_timestamp">Mostrar hora</string>
   <string name="pref_discord_show_timestamp_summary">Exibir tempo decorrido/restante</string>
-  <string name="pref_discord_show_buttons">Mostrar botões</string>
-  <string name="pref_discord_show_buttons_summary">Exibir botões para baixar o aplicativo ou entrar no servidor do Discord</string>
-  <string name="pref_discord_show_download_button">Mostrar botão de download</string>
-  <string name="pref_discord_show_download_button_summary">Exibe um botão para baixar o aplicativo</string>
-  <string name="pref_discord_show_discord_button">Mostrar botão do Discord</string>
-  <string name="pref_discord_show_discord_button_summary">Exibe um botão para entrar no servidor do Discord</string>
   <string name="cast_queue_title">Fila de reprodução</string>
   <string name="action_clear_queue">Limpar fila</string>
   <string name="cast_remove_from_queue">Remover da fila</string>

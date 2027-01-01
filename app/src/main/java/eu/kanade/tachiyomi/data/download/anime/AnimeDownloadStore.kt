@@ -7,7 +7,8 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.anime.model.AnimeDownload
-import kotlinx.coroutines.runBlocking
+import eu.kanade.tachiyomi.data.download.moveEntriesFromLegacyDownloadStore
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import tachiyomi.domain.entries.anime.interactor.GetAnime
@@ -31,7 +32,11 @@ class AnimeDownloadStore(
     /**
      * Preference file where active downloads are stored.
      */
-    private val preferences = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences("active_downloads_anime", Context.MODE_PRIVATE)
+
+    init {
+        preferences.moveEntriesFromLegacyDownloadStore(context) { deserialize(it) != null }
+    }
 
     /**
      * Counter used to keep the queue order.
@@ -50,10 +55,31 @@ class AnimeDownloadStore(
     }
 
     /**
+     * Updates the stored failure, pause and picked video of [downloads], keeping their place in the queue. Downloads
+     * that were removed from the store in the meantime aren't added back.
+     */
+    @Synchronized
+    fun updateStates(downloads: List<AnimeDownload>) {
+        preferences.edit {
+            downloads.forEach { download ->
+                val key = getKey(download)
+                val stored = preferences.getString(key, null)?.let(::deserialize) ?: return@forEach
+                val updated = stored.copy(
+                    failure = download.failure,
+                    paused = download.paused,
+                    videoLabel = download.videoLabel,
+                )
+                putString(key, json.encodeToString(updated))
+            }
+        }
+    }
+
+    /**
      * Removes a download from the store.
      *
      * @param download the download to remove.
      */
+    @Synchronized
     fun remove(download: AnimeDownload) {
         preferences.edit {
             remove(getKey(download))
@@ -65,6 +91,7 @@ class AnimeDownloadStore(
      *
      * @param downloads the download to remove.
      */
+    @Synchronized
     fun removeAll(downloads: List<AnimeDownload>) {
         preferences.edit {
             downloads.forEach { remove(getKey(it)) }
@@ -81,6 +108,18 @@ class AnimeDownloadStore(
     }
 
     /**
+     * Replaces the stored downloads with [downloads], in their order, in a single edit so the
+     * stored queue is never left empty in between.
+     */
+    fun replaceAll(downloads: List<AnimeDownload>) {
+        preferences.edit {
+            // An editor applies clear() before its puts, whatever their order
+            clear()
+            downloads.forEach { putString(getKey(it), serialize(it)) }
+        }
+    }
+
+    /**
      * Returns the preference's key for the given download.
      *
      * @param download the download.
@@ -90,9 +129,12 @@ class AnimeDownloadStore(
     }
 
     /**
-     * Returns the list of downloads to restore. It should be called in a background thread.
+     * Returns the list of downloads to restore. Waits for the sources to load first, since downloads
+     * whose source is not found are dropped.
      */
-    fun restore(): List<AnimeDownload> {
+    suspend fun restore(): List<AnimeDownload> {
+        sourceManager.isInitialized.first { it }
+
         val objs = preferences.all
             .mapNotNull { it.value as? String }
             .mapNotNull { deserialize(it) }
@@ -101,13 +143,17 @@ class AnimeDownloadStore(
         val downloads = mutableListOf<AnimeDownload>()
         if (objs.isNotEmpty()) {
             val cachedAnime = mutableMapOf<Long, Anime?>()
-            for ((animeId, episodeId) in objs) {
+            for ((animeId, episodeId, _, automatic, failure, paused, videoLabel) in objs) {
                 val anime = cachedAnime.getOrPut(animeId) {
-                    runBlocking { getAnime.await(animeId) }
+                    getAnime.await(animeId)
                 } ?: continue
                 val source = sourceManager.get(anime.source) as? AnimeHttpSource ?: continue
-                val episode = runBlocking { getEpisode.await(episodeId) } ?: continue
-                downloads.add(AnimeDownload(source, anime, episode))
+                val episode = getEpisode.await(episodeId) ?: continue
+                val download = AnimeDownload(source, anime, episode, automatic = automatic)
+                download.paused = paused
+                download.videoLabel = videoLabel
+                failure?.let(download::fail)
+                downloads.add(download)
             }
         }
 
@@ -122,7 +168,15 @@ class AnimeDownloadStore(
      * @param download the download to serialize.
      */
     private fun serialize(download: AnimeDownload): String {
-        val obj = AnimeDownloadObject(download.anime.id, download.episode.id, counter++)
+        val obj = AnimeDownloadObject(
+            animeId = download.anime.id,
+            episodeId = download.episode.id,
+            order = counter++,
+            automatic = download.automatic,
+            failure = download.failure,
+            paused = download.paused,
+            videoLabel = download.videoLabel,
+        )
         return json.encodeToString(obj)
     }
 
@@ -146,6 +200,18 @@ class AnimeDownloadStore(
  * @param animeId the id of the anime.
  * @param episodeId the id of the episode.
  * @param order the order of the download in the queue.
+ * @param automatic whether the library update queued it, see [AnimeDownload.automatic].
+ * @param failure why it failed, or null if it is still waiting to download.
+ * @param paused whether the user paused it alone, see [AnimeDownload.paused].
+ * @param videoLabel the video the user picked, if any, see [AnimeDownload.videoLabel].
  */
 @Serializable
-private data class AnimeDownloadObject(val animeId: Long, val episodeId: Long, val order: Int)
+private data class AnimeDownloadObject(
+    val animeId: Long,
+    val episodeId: Long,
+    val order: Int,
+    val automatic: Boolean = false,
+    val failure: AnimeDownload.Failure? = null,
+    val paused: Boolean = false,
+    val videoLabel: String? = null,
+)

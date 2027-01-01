@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.extension.manga.util
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import dev.zacsweers.metro.AppScope
@@ -9,11 +10,15 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.extension.InstallStep
+import eu.kanade.tachiyomi.extension.downloadCurrentListing
 import eu.kanade.tachiyomi.extension.manga.installer.InstallerManga
 import eu.kanade.tachiyomi.extension.manga.model.MangaExtension
+import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.storage.getUriCompat
 import eu.kanade.tachiyomi.util.system.isPackageInstalled
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import logcat.LogPriority
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.system.logcat
 import java.io.File
@@ -52,45 +56,45 @@ class MangaExtensionInstaller(
      * Adds the given extension to the downloads queue and returns an observable containing its
      * step in the installation process.
      *
-     * @param url The url of the apk.
-     * @param extension The extension to install.
+     * @param extension The listing to install, whose apk must be signed with its store's key.
      * @param isUpdateForPrivatelyInstalled If this is an update for a privately installed extension
+     * @param findReplacement Looks for the current listing of an extension whose apk is gone from its store.
      */
     fun downloadAndInstall(
-        url: String,
-        extension: MangaExtension,
+        extension: MangaExtension.Available,
         isUpdateForPrivatelyInstalled: Boolean = false,
+        findReplacement: suspend (MangaExtension.Available) -> MangaExtension.Available?,
     ): Flow<InstallStep> {
         val downloadId = extension.pkgName.hashCode().toLong()
         cancelInstall(extension.pkgName)
 
-        val step = MutableStateFlow(InstallStep.Pending)
+        val step = MutableStateFlow<InstallStep>(InstallStep.Pending)
         activeSteps[downloadId] = step
 
         val job = scope.launchIO {
             val tmpFile = File(context.cacheDir, "extension_${extension.pkgName}.apk")
             try {
                 step.value = InstallStep.Downloading
-                val request = Request.Builder().url(url).build()
-                val response = httpClient.newCall(request).execute()
+                val listing = downloadCurrentListing(extension, findReplacement) { download(it, tmpFile) }
 
-                if (!response.isSuccessful) {
-                    throw Exception("Failed to download extension")
-                }
-                response.body.byteStream().use { input ->
-                    tmpFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
+                // The store's index names the apk, but nothing ties what's served there to the store's key
+                val packageInfo = MangaExtensionLoader.getArchivePackageInfo(context, tmpFile)
+                    ?.takeIf { listing.store.signingKey in MangaExtensionLoader.getSignatures(it).orEmpty() }
+                if (packageInfo == null) {
+                    tmpFile.delete()
+                    throw Exception("Extension isn't signed with the key of ${listing.store.name}")
                 }
 
                 step.value = InstallStep.Installing
-                installApk(downloadId, tmpFile, isUpdateForPrivatelyInstalled)
+                installApk(downloadId, tmpFile, packageInfo, isUpdateForPrivatelyInstalled)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (e is InterruptedException) {
                     // Canceled
                 } else {
                     logcat(LogPriority.ERROR, e)
-                    step.value = InstallStep.Error
+                    step.value = InstallStep.Error.from(e)
                 }
             }
         }
@@ -105,15 +109,27 @@ class MangaExtensionInstaller(
             }
     }
 
+    private suspend fun download(extension: MangaExtension.Available, target: File) {
+        httpClient.newCall(GET(extension.apkUrl)).awaitSuccess().use { response ->
+            target.outputStream().use { response.body.byteStream().copyTo(it) }
+        }
+    }
+
     /**
      * Starts an intent to install the extension at the given uri.
      *
      * @param tempFile The file of the extension to install. Delete after use.
+     * @param packageInfo The package info already read from [tempFile].
      * @param isUpdateForPrivatelyInstalled If this install is an update for a privately installed extension
      */
-    private fun installApk(downloadId: Long, tempFile: File, isUpdateForPrivatelyInstalled: Boolean = false) {
+    private fun installApk(
+        downloadId: Long,
+        tempFile: File,
+        packageInfo: PackageInfo,
+        isUpdateForPrivatelyInstalled: Boolean = false,
+    ) {
         if (isUpdateForPrivatelyInstalled) {
-            installApkPrivately(downloadId, tempFile)
+            installApkPrivately(downloadId, tempFile, packageInfo)
             return
         }
 
@@ -130,31 +146,34 @@ class MangaExtensionInstaller(
             }
 
             BasePreferences.ExtensionInstaller.PRIVATE -> {
-                installApkPrivately(downloadId, tempFile)
+                installApkPrivately(downloadId, tempFile, packageInfo)
             }
 
             else -> {
-                val intent = MangaExtensionInstallService.getIntent(
-                    context,
-                    downloadId,
-                    tempFile.getUriCompat(context),
-                    installer,
-                )
-                ContextCompat.startForegroundService(context, intent)
+                try {
+                    val intent = MangaExtensionInstallService.getIntent(
+                        context,
+                        downloadId,
+                        tempFile.getUriCompat(context),
+                        installer,
+                        packageInfo.packageName,
+                    )
+                    ContextCompat.startForegroundService(context, intent)
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to start install service" }
+                    updateInstallStep(downloadId, InstallStep.Error.from(e))
+                }
             }
         }
     }
 
-    private fun installApkPrivately(downloadId: Long, tempFile: File) {
+    private fun installApkPrivately(downloadId: Long, tempFile: File, packageInfo: PackageInfo) {
         try {
-            if (MangaExtensionLoader.installPrivateExtensionFile(context, tempFile)) {
-                updateInstallStep(downloadId, InstallStep.Installed)
-            } else {
-                updateInstallStep(downloadId, InstallStep.Error)
-            }
+            MangaExtensionLoader.installPrivateExtensionFile(context, tempFile, packageInfo)
+            updateInstallStep(downloadId, InstallStep.Installed)
         } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "Failed to read downloaded extension file." }
-            updateInstallStep(downloadId, InstallStep.Error)
+            logcat(LogPriority.ERROR, e) { "Failed to install extension privately" }
+            updateInstallStep(downloadId, InstallStep.Error.from(e))
         }
 
         tempFile.delete()

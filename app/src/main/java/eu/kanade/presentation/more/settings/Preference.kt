@@ -12,12 +12,10 @@ import eu.kanade.core.preference.asState
 import eu.kanade.tachiyomi.data.connections.ConnectionsService
 import eu.kanade.tachiyomi.data.track.Tracker
 import kotlinx.coroutines.CoroutineScope
+import mihon.app.di.appGraph
 import mihon.core.archive.openFileDescriptor
-import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.io.FileOutputStream
 import tachiyomi.core.common.preference.Preference as PreferenceData
 
@@ -85,6 +83,8 @@ sealed class Preference {
                 { v, e -> subtitle?.format(e[v]) },
             override val icon: ImageVector? = null,
             override val enabled: Boolean = true,
+            /** Shown in the dialog, under its title. */
+            val dialogMessage: String? = null,
             override val onValueChanged: suspend (value: T) -> Boolean = { true },
         ) : PreferenceItem<T>() {
             internal fun internalSet(value: Any) = preference.set(value as T)
@@ -189,7 +189,7 @@ sealed class Preference {
             override val enabled: Boolean = true,
             override val onValueChanged: suspend (value: String) -> Boolean = { value ->
                 if (fileName != null) {
-                    val storageManager: StorageManager = Injekt.get()
+                    val storageManager = context.appGraph.storageManager
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
                         val inputFile = storageManager.getMPVConfigDirectory()
                             ?.createFile(fileName)
@@ -246,7 +246,6 @@ sealed class Preference {
         data class ConnectionsPreference(
             val service: ConnectionsService,
             override val title: String,
-            val login: () -> Unit,
             val openSettings: () -> Unit,
         ) : PreferenceItem<String>() {
             override val enabled: Boolean = true

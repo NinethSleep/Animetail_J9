@@ -28,6 +28,8 @@ import tachiyomi.domain.category.anime.interactor.GetAnimeCategories
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.entries.anime.interactor.GetAnime
 import tachiyomi.domain.entries.anime.model.Anime
+import tachiyomi.domain.history.anime.interactor.GetNextEpisodes
+import tachiyomi.domain.history.anime.repository.AnimeHistoryRepository
 import tachiyomi.domain.items.episode.interactor.GetEpisode
 import tachiyomi.domain.items.episode.model.Episode
 import tachiyomi.domain.source.anime.service.AnimeSourceManager
@@ -56,6 +58,8 @@ class AnimeDownloadManager(
     private val downloadPreferences: DownloadPreferences,
     private val downloader: AnimeDownloader,
     private val pendingDeleter: AnimeDownloadPendingDeleter,
+    private val historyRepository: AnimeHistoryRepository,
+    private val getNextEpisodes: GetNextEpisodes,
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -67,8 +71,12 @@ class AnimeDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
+    suspend fun awaitQueueRestored() = downloader.awaitQueueRestored()
+
     fun downloaderStart() = downloader.start()
     fun downloaderStop(reason: String? = null) = downloader.stop(reason)
+    fun downloaderSetHolds(holds: AnimeDownloadConditions.Holds) = downloader.setHolds(holds)
+    fun pendingDownloads() = downloader.pendingDownloads()
 
     val isDownloaderRunning
         get() = AnimeDownloadJob.isRunningFlow(context)
@@ -84,6 +92,54 @@ class AnimeDownloadManager(
         } else {
             AnimeDownloadJob.start(context)
         }
+    }
+
+    /**
+     * Retries failed [downloads] and starts the downloader if needed.
+     *
+     * @param video one of the episode's other videos, as its hoster listed it, to retry with.
+     * @param videoLabel how [video] is shown in the queue.
+     */
+    fun retryDownloads(downloads: List<AnimeDownload>, video: Video? = null, videoLabel: String? = null) {
+        // A download can be removed from the queue while the user picks a video for it
+        val queue = queueState.value
+        val failed = downloads.filter { it.failure != null && it in queue }
+        if (failed.isEmpty()) return
+        downloader.retry(failed, video, videoLabel)
+        startDownloads()
+    }
+
+    /**
+     * Retries the queued downloads of [episodeIds] that failed, and starts the downloader for those
+     * left in the error state by a pause. Queueing an episode again skips it while it's in the
+     * queue, so this is how the episode lists restart a failed download.
+     */
+    fun retryEpisodeDownloads(episodeIds: Collection<Long>) {
+        val ids = episodeIds.toSet()
+        downloader.retry(queueState.value.filter { it.episode.id in ids && it.failure != null })
+        startDownloads()
+    }
+
+    /**
+     * Retries every failed download in the queue and starts the downloader.
+     */
+    fun retryFailedAndStartDownloads() {
+        downloader.retry(queueState.value.filter { it.failure != null })
+        resumeDownloads()
+    }
+
+    /** Starts the queue again. The downloads paused alone stay paused, unless there is nothing else to start. */
+    fun resumeDownloads() {
+        downloader.resumePausedIfNothingElseToStart()
+        startDownloads()
+    }
+
+    /** Pauses [download] alone. */
+    fun pauseDownload(download: AnimeDownload) = downloader.setPaused(listOf(download), paused = true)
+
+    fun resumeDownload(download: AnimeDownload) {
+        downloader.setPaused(listOf(download), paused = false)
+        startDownloads()
     }
 
     /**
@@ -115,6 +171,8 @@ class AnimeDownloadManager(
         val existingDownload = getQueuedDownloadOrNull(episodeId)
         // If not in queue try to start a new download
         val toAdd = existingDownload ?: downloadFromEpisodeId(episodeId) ?: return
+        if (existingDownload?.failure != null) downloader.retry(listOf(existingDownload))
+        if (existingDownload?.paused == true) downloader.setPaused(listOf(existingDownload), paused = false)
         queueState.value.toMutableList().apply {
             existingDownload?.let { remove(it) }
             add(0, toAdd)
@@ -147,6 +205,7 @@ class AnimeDownloadManager(
      * @param episodes the list of episodes to enqueue.
      * @param autoStart whether to start the downloader after enqueuing the episodes.
      * @param alt whether to use the alternative downloader
+     * @param automatic whether the library update queues them, see [AnimeDownload.automatic].
      */
     fun downloadEpisodes(
         anime: Anime,
@@ -154,9 +213,51 @@ class AnimeDownloadManager(
         autoStart: Boolean = true,
         alt: Boolean = false,
         video: Video? = null,
+        automatic: Boolean = false,
+        videoLabel: String? = null,
     ) {
         val filteredEpisodes = getEpisodesToDownload(episodes)
-        downloader.queueEpisodes(anime, filteredEpisodes, autoStart, alt, video)
+        downloader.queueEpisodes(anime, filteredEpisodes, autoStart, alt, video, automatic, videoLabel)
+    }
+
+    /**
+     * Queues episodes the app downloads on the user's behalf, ahead of the backlog when the user is
+     * watching the show, see [AnimeDownloadPriority].
+     *
+     * @param automatic whether the library update queues them, see [AnimeDownload.automatic].
+     */
+    suspend fun downloadEpisodesByPriority(
+        anime: Anime,
+        episodes: List<Episode>,
+        autoStart: Boolean,
+        automatic: Boolean,
+    ) {
+        val queued = queueState.value.mapTo(HashSet()) { it.episode.id }
+        // Download-ahead asks every second while watching: skip the history lookups for nothing new
+        val filteredEpisodes = getEpisodesToDownload(episodes).filterNot {
+            it.id in queued || isEpisodeDownloaded(it.name, it.scanlator, it.url, anime.title, anime.source)
+        }
+        if (filteredEpisodes.isEmpty()) return
+        val priority = downloadPriority(queueState.value.map { it.anime.id }.toSet() + anime.id)
+        downloader.queueEpisodes(anime, filteredEpisodes, autoStart, automatic = automatic, priority = priority)
+    }
+
+    private suspend fun downloadPriority(animeIds: Set<Long>): AnimeDownloadPriority {
+        val now = System.currentTimeMillis()
+        val activity = historyRepository.getHistoryByAnimeIds(animeIds.toList())
+            .mapNotNull { (animeId, history) ->
+                val last = history.filter { it.seenAt != null }.maxByOrNull { it.seenAt!! } ?: return@mapNotNull null
+                val lastWatchedAt = last.seenAt!!.time
+                // The next episode only matters for the shows being watched
+                val upNext = if (now - lastWatchedAt <= AnimeDownloadPriority.ACTIVE_WINDOW.inWholeMilliseconds) {
+                    getNextEpisodes.await(animeId, last.episodeId, onlyUnseen = false).firstOrNull()?.id
+                } else {
+                    null
+                }
+                animeId to AnimeDownloadPriority.WatchActivity(lastWatchedAt, upNext)
+            }
+            .toMap()
+        return AnimeDownloadPriority(activity, now)
     }
 
     /**
@@ -186,6 +287,7 @@ class AnimeDownloadManager(
             provider.findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.title, source)
         val files = episodeDir?.listFiles().orEmpty()
             .filter { "video" in it.type.orEmpty() }
+            .sortedBy { KeptOriginalVideo.isKeptOriginal(it.name) }
 
         if (files.isEmpty()) {
             throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
@@ -195,7 +297,7 @@ class AnimeDownloadManager(
 
         return Video(
             videoUrl = file.uri.toString(),
-            videoTitle = "download: " + file.uri.toString(),
+            videoTitle = DOWNLOADED_VIDEO_TITLE_PREFIX + file.uri.toString(),
             initialized = true,
         ).apply { status = Video.State.READY }
     }
@@ -326,20 +428,14 @@ class AnimeDownloadManager(
         }
     }
 
+    /**
+     * Removes [episodes] from the queue. Only their downloads are cancelled: the others keep running.
+     */
     private fun removeFromDownloadQueue(episodes: List<Episode>) {
-        val wasRunning = downloader.isRunning
-        if (wasRunning) {
-            downloader.pause()
-        }
-
         downloader.removeFromQueue(episodes)
 
-        if (wasRunning) {
-            if (queueState.value.isEmpty()) {
-                downloader.stop()
-            } else if (queueState.value.isNotEmpty()) {
-                downloader.start()
-            }
+        if (downloader.isRunning && queueState.value.isEmpty()) {
+            downloader.stop()
         }
     }
 
@@ -499,7 +595,7 @@ class AnimeDownloadManager(
         .flatMapLatest { downloads ->
             downloads
                 .map { download ->
-                    download.progressFlow.drop(1).map { download }
+                    merge(download.progressFlow.drop(1), download.conversionFlow.drop(1)).map { download }
                 }
                 .merge()
         }
@@ -509,4 +605,9 @@ class AnimeDownloadManager(
                     .asFlow(),
             )
         }
+
+    companion object {
+        /** Starts the title of the video [buildVideo] makes for a downloaded episode. */
+        const val DOWNLOADED_VIDEO_TITLE_PREFIX = "download: "
+    }
 }

@@ -13,12 +13,20 @@ class TrackSelect(
     private val audioPreferences: AudioPreferences,
 ) {
 
-    fun getPreferredTrackIndex(tracks: List<VideoTrack>, subtitle: Boolean = true): VideoTrack? {
+    /**
+     * @param audioLanguages the show's audio languages in order of preference (see
+     *   [AudioLanguageTarget.languages]); when null, audio uses the preferred languages setting.
+     */
+    fun getPreferredTrackIndex(
+        tracks: List<VideoTrack>,
+        subtitle: Boolean = true,
+        audioLanguages: List<String>? = null,
+    ): VideoTrack? {
         val prefLangs = if (subtitle) {
-            subtitlePreferences.preferredSubLanguages().get()
+            subtitlePreferences.preferredSubLanguages().get().split(",")
         } else {
-            audioPreferences.preferredAudioLanguages().get()
-        }.split(",").filter(String::isNotEmpty).map(String::trim)
+            audioLanguages ?: audioPreferences.preferredAudioLanguages().get().split(",")
+        }.filter(String::isNotEmpty).map(String::trim)
 
         val whitelist = if (subtitle) {
             subtitlePreferences.subtitleWhitelist().get()
@@ -53,13 +61,29 @@ class TrackSelect(
         }?.value ?: filtered.getOrNull(0)?.value
     }
 
+    /**
+     * The subtitles of [tracks] to show when a video starts: the ones like [remembered], else the ones in a
+     * preferred language, else the first. Null when they were turned off.
+     *
+     * @param completeFirst avoids the ones that only cover signs or songs when there are others.
+     */
+    fun getInitialSubtitle(
+        tracks: List<VideoTrack>,
+        remembered: RememberedTrack?,
+        completeFirst: Boolean,
+    ): VideoTrack? {
+        if (remembered?.off == true) return null
+        val subtitles = if (completeFirst) PartialSubtitles.completeFirst(tracks) else tracks
+        return remembered?.findIn(subtitles) ?: getPreferredTrackIndex(subtitles) ?: subtitles.firstOrNull()
+    }
+
     private fun containsLang(track: VideoTrack, locale: Locale): Boolean {
         val localName = locale.getDisplayName(locale)
         val englishName = locale.getDisplayName(Locale.ENGLISH).substringBefore(" (")
-        val langRegex = Regex("""\b${locale.isO3Language}|${locale.language}\b""", RegexOption.IGNORE_CASE)
+        val language = LanguageTags.normalize(locale.language)
 
         return track.name.contains(localName, true) ||
             track.name.contains(englishName, true) ||
-            track.language?.let { langRegex.find(it) != null } == true
+            (language != null && LanguageTags.normalize(track.language) == language)
     }
 }

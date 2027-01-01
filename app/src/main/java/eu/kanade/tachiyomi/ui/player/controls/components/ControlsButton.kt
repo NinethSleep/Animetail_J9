@@ -123,6 +123,7 @@ fun ControlsButton(
     ) {
         Text(
             text,
+            maxLines = 1,
             color = color,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -133,31 +134,20 @@ fun ControlsButton(
 fun FilledControlsButton(
     text: String,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val clickEvent = LocalPlayerButtonsClickEvent.current
 
-    Box(
+    Button(
+        onClick = {
+            clickEvent()
+            onClick()
+        },
         modifier = modifier.padding(end = MaterialTheme.padding.small),
+        onLongClick = onLongClick,
     ) {
-        Button(onClick = {}) {
-            Text(text = text)
-        }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .combinedClickable(
-                    onClick = {
-                        clickEvent()
-                        onClick()
-                    },
-                    onLongClick = onLongClick,
-                    interactionSource = interactionSource,
-                    indication = null,
-                ),
-        )
+        Text(text = text)
     }
 }
 

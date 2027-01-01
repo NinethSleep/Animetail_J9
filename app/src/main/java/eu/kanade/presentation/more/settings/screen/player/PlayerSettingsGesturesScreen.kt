@@ -18,7 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
-import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.ui.player.HorizontalSwipeGesture
+import eu.kanade.tachiyomi.ui.player.LongPressGesture
 import eu.kanade.tachiyomi.ui.player.SingleActionGesture
 import eu.kanade.tachiyomi.ui.player.settings.GesturePreferences
 import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
@@ -26,15 +27,17 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentMap
+import kotlinx.serialization.Serializable
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.components.WheelTextPicker
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import tachiyomi.presentation.core.util.collectAsState
 
-object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
+@Serializable
+data object PlayerSettingsGesturesScreen : SearchableSettings {
 
     @ReadOnlyComposable
     @Composable
@@ -42,12 +45,14 @@ object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
 
     @Composable
     override fun getPreferences(): List<Preference> {
-        val gesturePreferences = remember { Injekt.get<GesturePreferences>() }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val gesturePreferences = remember { context.appGraph.gesturePreferences }
 
         return listOf(
             getSlidersGroup(gesturePreferences = gesturePreferences),
             getSeekingGroup(gesturePreferences = gesturePreferences),
             getDoubleTapGroup(gesturePreferences = gesturePreferences),
+            getLongPressGroup(gesturePreferences = gesturePreferences),
             getMediaControlsGroup(gesturePreferences = gesturePreferences),
         )
     }
@@ -75,7 +80,8 @@ object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
     @Composable
     private fun getSeekingGroup(gesturePreferences: GesturePreferences): Preference.PreferenceGroup {
         val scope = rememberCoroutineScope()
-        val enableHorizontalSeekGesture = gesturePreferences.gestureHorizontalSeek()
+        val horizontalSwipeGesture = gesturePreferences.horizontalSwipeGesture()
+        val currentHorizontalSwipe by horizontalSwipeGesture.collectAsState()
         val showSeekbar = gesturePreferences.showSeekBar()
         val defaultSkipIntroLength by gesturePreferences.defaultIntroLength().stateIn(scope).collectAsState()
         val skipLengthPreference = gesturePreferences.skipLengthPreference()
@@ -96,10 +102,23 @@ object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
         return Preference.PreferenceGroup(
             title = stringResource(AYMR.strings.pref_category_player_seeking),
             preferenceItems = persistentListOf(
+                Preference.PreferenceItem.ListPreference(
+                    preference = horizontalSwipeGesture,
+                    entries = HorizontalSwipeGesture.entries
+                        .associateWith { stringResource(it.stringRes) }
+                        .toPersistentMap(),
+                    title = stringResource(TLMR.strings.pref_horizontal_swipe_gesture),
+                ),
                 Preference.PreferenceItem.SwitchPreference(
-                    preference = enableHorizontalSeekGesture,
-                    title = stringResource(AYMR.strings.enable_horizontal_seek_gesture),
-                    subtitle = stringResource(AYMR.strings.enable_horizontal_seek_gesture_summary),
+                    preference = gesturePreferences.swipeSeekLiveVideo(),
+                    title = stringResource(TLMR.strings.pref_swipe_seek_live_video),
+                    subtitle = stringResource(TLMR.strings.pref_swipe_seek_live_video_summary),
+                    enabled = currentHorizontalSwipe == HorizontalSwipeGesture.Seek,
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = gesturePreferences.seekBarLiveVideo(),
+                    title = stringResource(TLMR.strings.pref_seek_bar_live_video),
+                    subtitle = stringResource(TLMR.strings.pref_seek_bar_live_video_summary),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = showSeekbar,
@@ -133,7 +152,8 @@ object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
 
     @Composable
     private fun getDoubleTapGroup(gesturePreferences: GesturePreferences): Preference.PreferenceGroup {
-        val playerPreferences = remember { Injekt.get<PlayerPreferences>() }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val playerPreferences = remember { context.appGraph.playerPreferences }
         val leftDoubleTap = gesturePreferences.leftDoubleTapGesture()
         val centerDoubleTap = gesturePreferences.centerDoubleTapGesture()
         val rightDoubleTap = gesturePreferences.rightDoubleTapGesture()
@@ -189,6 +209,29 @@ object PlayerSettingsGesturesScreen : Screen(), SearchableSettings {
                 ),
                 Preference.PreferenceItem.InfoPreference(
                     title = stringResource(AYMR.strings.pref_double_tap_info),
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getLongPressGroup(gesturePreferences: GesturePreferences): Preference.PreferenceGroup {
+        val longPressGesture = gesturePreferences.longPressGesture()
+
+        return Preference.PreferenceGroup(
+            title = stringResource(TLMR.strings.pref_category_long_press),
+            preferenceItems = persistentListOf(
+                Preference.PreferenceItem.ListPreference(
+                    preference = longPressGesture,
+                    entries = LongPressGesture.entries
+                        .associateWith { stringResource(it.stringRes) }
+                        .toPersistentMap(),
+                    title = stringResource(TLMR.strings.pref_long_press_gesture),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = gesturePreferences.pinchToZoom(),
+                    title = stringResource(TLMR.strings.pref_pinch_to_zoom),
+                    subtitle = stringResource(TLMR.strings.pref_pinch_to_zoom_summary),
                 ),
             ),
         )

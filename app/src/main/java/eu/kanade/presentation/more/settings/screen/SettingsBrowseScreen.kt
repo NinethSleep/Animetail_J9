@@ -8,21 +8,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.core.preference.asState
 import eu.kanade.presentation.more.settings.Preference
-import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
+import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
+import mihon.core.navigation.ExtensionStoresRoute
+import mihon.core.navigation.LocalNavigator
+import mihon.domain.extension.model.ContentWarning
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.core.common.preference.inverted
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.i18n.tail.TLMR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
 
-object SettingsBrowseScreen : SearchableSettings {
+@Serializable
+data object SettingsBrowseScreen : SearchableSettings {
 
     @ReadOnlyComposable
     @Composable
@@ -31,7 +34,7 @@ object SettingsBrowseScreen : SearchableSettings {
     @Composable
     override fun getPreferences(): List<Preference> {
         val context = LocalContext.current
-        val navigator = LocalNavigator.currentOrThrow
+        val navigator = LocalNavigator.current
 
         val sourcePreferences = remember { context.appGraph.sourcePreferences }
         val getMangaExtensionStoreCountAsFlow = remember { context.appGraph.getMangaExtensionStoreCountAsFlow }
@@ -55,6 +58,16 @@ object SettingsBrowseScreen : SearchableSettings {
                         preference = sourcePreferences.relatedAnimes,
                         title = stringResource(TLMR.strings.pref_source_related_animes),
                         subtitle = stringResource(TLMR.strings.pref_source_related_animes_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.sourceRelations,
+                        title = stringResource(TLMR.strings.pref_source_relations),
+                        subtitle = stringResource(TLMR.strings.pref_source_relations_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.sourceRecommendations,
+                        title = stringResource(TLMR.strings.pref_source_recommendations),
+                        subtitle = stringResource(TLMR.strings.pref_source_recommendations_summary),
                     ),
                     // KMK <--
 //                    kotlin.run {
@@ -83,8 +96,8 @@ object SettingsBrowseScreen : SearchableSettings {
                 title = stringResource(TLMR.strings.feed),
                 preferenceItems = listOf(
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = uiPreferences.hideFeedTab,
-                        title = stringResource(TLMR.strings.pref_hide_feed),
+                        preference = uiPreferences.hideFeedTab.inverted(),
+                        title = stringResource(TLMR.strings.pref_show_feed_tab),
                     ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = uiPreferences.feedTabInFront,
@@ -94,8 +107,8 @@ object SettingsBrowseScreen : SearchableSettings {
                     ),
                     // KMK -->
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = sourcePreferences.hideInLibraryFeedItems,
-                        title = stringResource(MR.strings.pref_hide_in_library_items),
+                        preference = sourcePreferences.hideInLibraryFeedItems.inverted(),
+                        title = stringResource(TLMR.strings.pref_show_in_library_items),
                     ),
                     // KMK <--
                 ),
@@ -106,12 +119,12 @@ object SettingsBrowseScreen : SearchableSettings {
                 title = stringResource(MR.strings.label_sources),
                 preferenceItems = listOf(
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = sourcePreferences.hideInAnimeLibraryItems,
-                        title = stringResource(AYMR.strings.pref_hide_in_anime_library_items),
+                        preference = sourcePreferences.hideInAnimeLibraryItems.inverted(),
+                        title = stringResource(TLMR.strings.pref_show_in_anime_library_items),
                     ),
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = sourcePreferences.hideInLibraryItems,
-                        title = stringResource(AYMR.strings.pref_hide_in_manga_library_items),
+                        preference = sourcePreferences.hideInLibraryItems.inverted(),
+                        title = stringResource(TLMR.strings.pref_show_in_manga_library_items),
                     ),
                     Preference.PreferenceItem.TextPreference(
                         title = stringResource(AYMR.strings.label_anime_extension_repos),
@@ -121,7 +134,7 @@ object SettingsBrowseScreen : SearchableSettings {
                             animeReposCount,
                         ),
                         onClick = {
-                            navigator.push(ExtensionStoresScreen(isManga = false))
+                            navigator.push(ExtensionStoresRoute(isManga = false))
                         },
                     ),
                     Preference.PreferenceItem.TextPreference(
@@ -132,27 +145,57 @@ object SettingsBrowseScreen : SearchableSettings {
                             mangaReposCount,
                         ),
                         onClick = {
-                            navigator.push(ExtensionStoresScreen(isManga = true))
+                            navigator.push(ExtensionStoresRoute(isManga = true))
                         },
                     ),
                 ),
             ),
             Preference.PreferenceGroup(
-                title = stringResource(MR.strings.pref_category_nsfw_content),
+                title = stringResource(MR.strings.pref_category_extensions),
                 preferenceItems = listOf(
-                    Preference.PreferenceItem.SwitchPreference(
-                        preference = sourcePreferences.showNsfwSource,
-                        title = stringResource(MR.strings.pref_show_nsfw_source),
-                        subtitle = stringResource(MR.strings.requires_app_restart),
-                        onValueChanged = {
-                            (context as FragmentActivity).authenticate(
-                                title = context.stringResource(MR.strings.pref_category_nsfw_content),
-                            )
+                    Preference.PreferenceItem.MultiSelectListPreference(
+                        preference = sourcePreferences.enabledContentWarnings,
+                        entries = mapOf(
+                            ContentWarning.SAFE to stringResource(MR.strings.ext_content_warning_safe),
+                            ContentWarning.MIXED to stringResource(MR.strings.ext_content_warning_mixed),
+                            ContentWarning.NSFW to stringResource(MR.strings.ext_content_warning_nsfw),
+                        ),
+                        title = stringResource(MR.strings.pref_allowed_content_warnings),
+                        subtitleProvider = { value, entries ->
+                            remember(value, entries) {
+                                entries.filterKeys { it in value }.values.joinToString()
+                            }
+                                .takeUnless { it.isBlank() }
+                                ?: stringResource(MR.strings.none)
+                        },
+                        onValueChanged = { newValue ->
+                            val added = newValue - sourcePreferences.enabledContentWarnings.get()
+                            if (added.any { it != ContentWarning.SAFE }) {
+                                (context as FragmentActivity).authenticate(
+                                    title = context.stringResource(MR.strings.pref_allowed_content_warnings),
+                                )
+                            } else {
+                                true
+                            }
                         },
                     ),
-                    Preference.PreferenceItem.InfoPreference(
-                        stringResource(MR.strings.parental_controls_info),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.applyContentWarningsToInstalled,
+                        title = stringResource(MR.strings.pref_apply_content_warnings_to_installed),
+                        subtitle = stringResource(MR.strings.pref_apply_content_warnings_to_installed_summary),
+                        onValueChanged = { newValue ->
+                            if (newValue) {
+                                true
+                            } else {
+                                (context as FragmentActivity).authenticate(
+                                    title = context.stringResource(
+                                        MR.strings.pref_apply_content_warnings_to_installed,
+                                    ),
+                                )
+                            }
+                        },
                     ),
+                    Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.content_warnings_info)),
                 ),
             ),
         )

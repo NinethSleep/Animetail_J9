@@ -11,8 +11,6 @@ import eu.kanade.tachiyomi.data.track.AnimeTracker
 import eu.kanade.tachiyomi.data.track.EnhancedAnimeTracker
 import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
-import eu.kanade.tachiyomi.util.lang.convertEpochMillisZone
-import kotlinx.datetime.TimeZone
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.withNonCancellableContext
@@ -37,6 +35,7 @@ class AddAnimeTracks(
     private val updateAnime: UpdateAnime,
     private val getAnime: GetAnime,
     private val getAnimeHistory: GetAnimeHistory,
+    private val fillCustomInfo: FillCustomAnimeInfoFromTracker,
     // <-- AM
 ) {
 
@@ -52,6 +51,7 @@ class AddAnimeTracks(
             var track = item.toDomainTrack(idRequired = false) ?: return@withIOContext
 
             insertTrack.await(track)
+            fillCustomInfo.await(tracker, track)
 
             // After successfully inserting the track, try to fetch cast from the tracker if available and persist it
             try {
@@ -100,15 +100,11 @@ class AddAnimeTracks(
 
                         if (track.startDate <= 0) {
                             val firstReadChapterDate = getAnimeHistory.await(anime.id)
-                                .sortedBy { it.seenAt }
-                                .firstOrNull()
-                                ?.seenAt
+                                .mapNotNull { it.seenAt?.takeIf { seenAt -> seenAt.time > 0 } }
+                                .minOrNull()
 
                             firstReadChapterDate?.let {
-                                val startDate = firstReadChapterDate.time.convertEpochMillisZone(
-                                    TimeZone.currentSystemDefault(),
-                                    TimeZone.UTC,
-                                )
+                                val startDate = firstReadChapterDate.time
                                 track = track.copy(
                                     startDate = startDate,
                                 )

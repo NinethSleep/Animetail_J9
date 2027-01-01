@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.data.download.anime
 
-import android.app.Application
 import android.content.Context
 import androidx.core.net.toUri
 import com.hippo.unifile.UniFile
@@ -8,7 +7,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
-import eu.kanade.tachiyomi.extension.anime.AnimeExtensionManager
+import eu.kanade.tachiyomi.data.download.associateSourceDirectories
+import eu.kanade.tachiyomi.data.download.restoreSharedDirectories
 import eu.kanade.tachiyomi.util.size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromByteArray
@@ -43,6 +44,7 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encodeToByteArray
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import tachiyomi.core.common.storage.extension
@@ -54,8 +56,6 @@ import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.items.episode.model.Episode
 import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import tachiyomi.domain.storage.service.StorageManager
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
@@ -72,7 +72,6 @@ class AnimeDownloadCache(
     private val context: Context,
     private val provider: AnimeDownloadProvider,
     private val sourceManager: AnimeSourceManager,
-    private val extensionManager: AnimeExtensionManager,
     private val storageManager: StorageManager,
 ) {
 
@@ -95,6 +94,7 @@ class AnimeDownloadCache(
      */
     private var lastRenew = 0L
     private var renewalJob: Job? = null
+    private val initJob: Job
 
     private val _isInitializing = MutableStateFlow(false)
     val isInitializing = _isInitializing
@@ -102,19 +102,30 @@ class AnimeDownloadCache(
         .stateIn(scope, SharingStarted.WhileSubscribed(), false)
 
     private val diskCacheFile: File
-        get() = File(context.cacheDir, "dl_anime_index_cache_v3")
+        get() = File(context.cacheDir, "dl_anime_index_cache_v4")
+
+    private val protoBuf = ProtoBuf {
+        serializersModule = SerializersModule {
+            // Registered as non-null, but decodes an unresolvable uri to null so only that dir is dropped
+            @Suppress("UNCHECKED_CAST")
+            contextual(UniFile::class, UniFileAsStringSerializer(context) as KSerializer<UniFile>)
+        }
+    }
 
     private val rootDownloadsDirMutex = Mutex()
     private var rootDownloadsDir = RootDirectory(storageManager.getDownloadsDirectory())
 
     init {
         // Attempt to read cache file
-        scope.launch {
+        initJob = scope.launch {
             rootDownloadsDirMutex.withLock {
                 try {
                     if (diskCacheFile.exists()) {
                         val diskCache = diskCacheFile.inputStream().use {
-                            ProtoBuf.decodeFromByteArray<RootDirectory>(it.readBytes())
+                            protoBuf.decodeFromByteArray<RootDirectory>(it.readBytes())
+                        }
+                        diskCache.sourceDirs = restoreSharedDirectories(diskCache.sourceDirs) { sourceDir ->
+                            sourceDir.dir?.uri?.toString()
                         }
                         rootDownloadsDir = diskCache
                         lastRenew = System.currentTimeMillis()
@@ -174,7 +185,7 @@ class AnimeDownloadCache(
     fun getTotalDownloadCount(): Int {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
+        return rootDownloadsDir.sourceDirs.values.distinctBy { it.dir?.uri }.sumOf { sourceDir ->
             sourceDir.animeDirs.values.sumOf { animeDir ->
                 animeDir.episodeDirs.size
             }
@@ -205,7 +216,7 @@ class AnimeDownloadCache(
     fun getTotalDownloadSize(): Long {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
+        return rootDownloadsDir.sourceDirs.values.distinctBy { it.dir?.uri }.sumOf { sourceDir ->
             sourceDir.dir?.size() ?: 0L
         }
     }
@@ -215,14 +226,12 @@ class AnimeDownloadCache(
      *
      * @param anime the anime to check.
      */
-    fun getDownloadSize(anime: Anime): Long {
+    fun getDownloadSize(anime: Anime): Long = getDownloadDirectory(anime)?.size() ?: 0L
+
+    internal fun getDownloadDirectory(anime: Anime): UniFile? {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs[anime.source]?.animeDirs?.get(
-            provider.getAnimeDirName(
-                anime.title,
-            ),
-        )?.dir?.size() ?: 0
+        return rootDownloadsDir.sourceDirs[anime.source]?.animeDirs?.get(provider.getAnimeDirName(anime.title))?.dir
     }
 
     /**
@@ -317,17 +326,17 @@ class AnimeDownloadCache(
         notifyChanges()
     }
 
-    suspend fun renameAnime(anime: Anime, oldDir: UniFile, newTitle: String) {
+    suspend fun renameAnime(anime: Anime, renamedDir: UniFile, newTitle: String) {
         rootDownloadsDirMutex.withLock {
             val sourceDir = rootDownloadsDir.sourceDirs[anime.source] ?: return
-            val oldName = oldDir.name ?: provider.getAnimeDirName(anime.title)
+            val oldName = provider.getAnimeDirName(anime.title)
             val animeDir = sourceDir.animeDirs[oldName] ?: return
             val newName = provider.getAnimeDirName(newTitle)
 
             if (oldName == newName) return
 
             sourceDir.animeDirs -= oldName
-            sourceDir.animeDirs += newName to animeDir
+            sourceDir.animeDirs += newName to AnimeDirectory(renamedDir, animeDir.episodeDirs)
         }
 
         notifyChanges()
@@ -341,17 +350,23 @@ class AnimeDownloadCache(
         notifyChanges()
     }
 
-    fun invalidateCache() {
+    suspend fun awaitIndex() {
+        initJob.join()
+        renewCache()
+        renewalJob?.join()
+    }
+
+    fun invalidateCache(notifyOnIndexStart: Boolean = true) {
         lastRenew = 0L
         renewalJob?.cancel()
         diskCacheFile.delete()
-        renewCache()
+        renewCache(notifyOnIndexStart)
     }
 
     /**
      * Renews the downloads cache.
      */
-    private fun renewCache() {
+    private fun renewCache(notifyOnIndexStart: Boolean = true) {
         // Avoid renewing cache if in the process nor too often
         if (lastRenew + renewInterval >= System.currentTimeMillis() || renewalJob?.isActive == true) {
             return
@@ -366,28 +381,25 @@ class AnimeDownloadCache(
                 // Try to wait until extensions and sources have loaded
                 var sources = emptyList<AnimeSource>()
                 withTimeoutOrNull(30.seconds) {
-                    extensionManager.isInitialized.first { it }
                     sourceManager.isInitialized.first { it }
 
                     sources = getSources()
                 }
 
-                val sourceMap = sources.associate {
-                    provider.getSourceDirName(it).lowercase() to it.id
-                }
+                val sourceIdsByDirName = sources.groupBy({ provider.getSourceDirName(it).lowercase() }, { it.id })
 
                 rootDownloadsDirMutex.withLock {
                     val updatedRootDir = RootDirectory(storageManager.getDownloadsDirectory())
 
-                    updatedRootDir.sourceDirs = updatedRootDir.dir?.listFiles().orEmpty()
-                        .filter { it.isDirectory && !it.name.isNullOrBlank() }
-                        .mapNotNull { dir ->
-                            val sourceId = sourceMap[dir.name!!.lowercase()]
-                            sourceId?.let { it to SourceDirectory(dir) }
-                        }
-                        .toMap()
+                    updatedRootDir.sourceDirs = associateSourceDirectories(
+                        directories = updatedRootDir.dir?.listFiles().orEmpty()
+                            .filter { it.isDirectory && !it.name.isNullOrBlank() },
+                        sourceIdsByDirName = sourceIdsByDirName,
+                        directoryName = { it.name!! },
+                        createEntry = { SourceDirectory(it) },
+                    )
 
-                    updatedRootDir.sourceDirs.values.map { sourceDir ->
+                    updatedRootDir.sourceDirs.values.distinct().map { sourceDir ->
                         async {
                             sourceDir.animeDirs = sourceDir.dir?.listFiles().orEmpty()
                                 .filter { it.isDirectory && !it.name.isNullOrBlank() }
@@ -427,16 +439,16 @@ class AnimeDownloadCache(
             }
         }.also {
             it.invokeOnCompletion(onCancelling = true) { exception ->
-                if (exception != null && exception !is CancellationException) {
+                // Counting it as done would skip the renewal that replaces it
+                if (exception is CancellationException) return@invokeOnCompletion
+                if (exception != null) {
                     logcat(LogPriority.ERROR, exception) { "Failed to create download cache" }
                 }
                 lastRenew = System.currentTimeMillis()
                 notifyChanges()
             }
         }
-
-        // Mainly to notify the indexing notifier UI
-        notifyChanges()
+        if (notifyOnIndexStart) notifyChanges()
     }
 
     private fun getSources(): List<AnimeSource> {
@@ -457,7 +469,7 @@ class AnimeDownloadCache(
         updateDiskCacheJob = scope.launchIO {
             delay(1000)
             ensureActive()
-            val bytes = ProtoBuf.encodeToByteArray(rootDownloadsDir)
+            val bytes = protoBuf.encodeToByteArray(rootDownloadsDir)
             ensureActive()
             try {
                 diskCacheFile.writeBytes(bytes)
@@ -477,7 +489,7 @@ class AnimeDownloadCache(
  */
 @Serializable
 private class RootDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
+    @Contextual
     val dir: UniFile?,
     var sourceDirs: Map<Long, SourceDirectory> = mapOf(),
 )
@@ -487,7 +499,7 @@ private class RootDirectory(
  */
 @Serializable
 private class SourceDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
+    @Contextual
     val dir: UniFile?,
     var animeDirs: Map<String, AnimeDirectory> = mapOf(),
 )
@@ -497,27 +509,20 @@ private class SourceDirectory(
  */
 @Serializable
 private class AnimeDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
+    @Contextual
     val dir: UniFile?,
     var episodeDirs: MutableSet<String> = mutableSetOf(),
 )
 
-private object UniFileAsStringSerializer : KSerializer<UniFile?> {
+private class UniFileAsStringSerializer(private val context: Context) : KSerializer<UniFile?> {
     override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("UniFile", PrimitiveKind.STRING)
 
+    // Null fields are skipped by ProtoBuf before reaching this serializer
     override fun serialize(encoder: Encoder, value: UniFile?) {
-        return if (value == null) {
-            encoder.encodeNull()
-        } else {
-            encoder.encodeString(value.uri.toString())
-        }
+        encoder.encodeString(value!!.uri.toString())
     }
 
     override fun deserialize(decoder: Decoder): UniFile? {
-        return if (decoder.decodeNotNullMark()) {
-            UniFile.fromUri(Injekt.get<Application>(), decoder.decodeString().toUri())
-        } else {
-            decoder.decodeNull()
-        }
+        return UniFile.fromUri(context, decoder.decodeString().toUri())
     }
 }
