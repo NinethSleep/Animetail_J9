@@ -179,10 +179,14 @@ fun RelatedMangasContent(
                         showArrow = relatedManga.keyword.isNotBlank() && !isAniList,
                         subtitle = null,
                         onClick = {
-                            if (relatedManga.keyword.isNotBlank() && !isAniList) onKeywordClick(relatedManga.keyword)
+                            if (relatedManga.keyword.isNotBlank() && !isAniList) {
+                                onKeywordClick(relatedManga.keyword)
+                            }
                         },
                         onLongClick = {
-                            if (relatedManga.keyword.isNotBlank() && !isAniList) onKeywordLongClick(relatedManga.keyword)
+                            if (relatedManga.keyword.isNotBlank() && !isAniList) {
+                                onKeywordLongClick(relatedManga.keyword)
+                            }
                         },
                         modifier = Modifier.background(MaterialTheme.colorScheme.background),
                     )
