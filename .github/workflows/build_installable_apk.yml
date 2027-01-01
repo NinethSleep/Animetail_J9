@@ -2,6 +2,8 @@ name: Build signed Animetail J9 APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [master]
 
 permissions:
   contents: read

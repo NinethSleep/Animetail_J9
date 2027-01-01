@@ -28,8 +28,8 @@ android {
     defaultConfig {
         applicationId = "com.ninethsleep.animetailj9"
 
-        versionCode = 148
-        versionName = "0.21.2.0"
+        versionCode = 149
+        versionName = "0.21.2.1"
 
         buildConfigField("boolean", "UPDATER_ENABLED", "${Config.enableUpdater}")
         buildConfigField("Long", "DISCORD_APP_ID", "1173423931865170070L")

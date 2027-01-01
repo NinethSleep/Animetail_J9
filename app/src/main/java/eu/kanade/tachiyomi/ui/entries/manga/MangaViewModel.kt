@@ -53,10 +53,12 @@ import eu.kanade.tachiyomi.data.cache.MangaCoverCache
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadCache
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
+import eu.kanade.tachiyomi.data.recommendation.AniListMangaRecommendations
 import eu.kanade.tachiyomi.data.track.EnhancedMangaTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.track.canTrack
 import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.MangaSource
 import eu.kanade.tachiyomi.ui.entries.manga.RelatedManga.Companion.isLoading
 import eu.kanade.tachiyomi.ui.entries.manga.RelatedManga.Companion.removeDuplicates
@@ -163,6 +165,7 @@ class MangaViewModel(
     // KMK <--
     private val refreshTracks: RefreshMangaTracks,
     private val coverCache: MangaCoverCache,
+    private val aniListRecommendations: AniListMangaRecommendations,
 ) : ViewModel() {
 
     val state: StateFlow<State>
@@ -388,6 +391,25 @@ class MangaViewModel(
                 onFinish()
             } else {
                 setRelatedMangasFetchedStatus(true)
+            }
+        }
+
+        if (state.source is CatalogueSource && sourcePreferences.sourceRecommendations.get()) {
+            try {
+                val recommendations = aniListRecommendations.get(state.source, state.manga.ogTitle)
+                if (recommendations.isNotEmpty()) {
+                    val mangas = recommendations.map { it.toDomainManga(state.source.id) }
+                    updateSuccessState { successState ->
+                        successState.copy(
+                            relatedMangaCollection = successState.relatedMangaCollection.orEmpty() +
+                                RelatedManga.Success(ANILIST_RECOMMENDATIONS, mangas),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "Failed to fetch AniList recommendations" }
             }
         }
     }
@@ -1572,6 +1594,8 @@ sealed class ChapterList {
 }
 
 // KMK -->
+const val ANILIST_RECOMMENDATIONS = "AniList"
+
 sealed interface RelatedManga {
     data object Loading : RelatedManga
 

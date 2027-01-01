@@ -167,19 +167,22 @@ fun RelatedMangasContent(
                     key = "${related.hashCode()}#header",
                     span = { GridItemSpan(maxLineSpan) },
                 ) {
+                    val isAniList = relatedManga.keyword == ANILIST_RECOMMENDATIONS
                     RelatedAnimeTitle(
-                        title = if (relatedManga.keyword.isNotBlank()) {
+                        title = if (isAniList) {
+                            "AniList recommendations"
+                        } else if (relatedManga.keyword.isNotBlank()) {
                             stringResource(TLMR.strings.related_mangas_more)
                         } else {
                             stringResource(TLMR.strings.related_mangas_website_suggestions)
                         },
-                        showArrow = relatedManga.keyword.isNotBlank(),
+                        showArrow = relatedManga.keyword.isNotBlank() && !isAniList,
                         subtitle = null,
                         onClick = {
-                            if (relatedManga.keyword.isNotBlank()) onKeywordClick(relatedManga.keyword)
+                            if (relatedManga.keyword.isNotBlank() && !isAniList) onKeywordClick(relatedManga.keyword)
                         },
                         onLongClick = {
-                            if (relatedManga.keyword.isNotBlank()) onKeywordLongClick(relatedManga.keyword)
+                            if (relatedManga.keyword.isNotBlank() && !isAniList) onKeywordLongClick(relatedManga.keyword)
                         },
                         modifier = Modifier.background(MaterialTheme.colorScheme.background),
                     )
