@@ -48,10 +48,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import eu.kanade.presentation.player.components.ExpandableCard
 import eu.kanade.presentation.player.components.SliderItem
-import eu.kanade.tachiyomi.ui.player.portraitSubtitleScale
 import eu.kanade.tachiyomi.ui.player.controls.CARDS_MAX_WIDTH
 import eu.kanade.tachiyomi.ui.player.controls.components.sheets.toFixed
 import eu.kanade.tachiyomi.ui.player.controls.panelCardsColors
+import eu.kanade.tachiyomi.ui.player.portraitSubtitleScale
 import eu.kanade.tachiyomi.ui.player.settings.SubtitleAssOverride
 import `is`.xyz.mpv.MPV
 import mihon.app.di.appGraph

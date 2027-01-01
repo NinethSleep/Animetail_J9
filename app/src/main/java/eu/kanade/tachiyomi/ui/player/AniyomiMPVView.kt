@@ -98,7 +98,10 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet?) : BaseMPVView(
         val mpv = mpv ?: return
         if (width <= 0 || height <= 0) return
         mpv.applyVideoAspect(playerPreferences.aspectState().get(), width / height.toDouble())
-        mpv.setPropertyDouble("sub-scale", subtitlePreferences.subtitleFontScale().get().toDouble() * portraitSubtitleScale(resources.configuration))
+        mpv.setPropertyDouble(
+            "sub-scale",
+            subtitlePreferences.subtitleFontScale().get().toDouble() * portraitSubtitleScale(resources.configuration),
+        )
         // mpv only renders the resized surface with the next frame, so a paused video would keep showing a
         // stale, wrongly sized buffer. Re-decoding the current frame is how mpv itself refreshes paused video.
         if (mpv.getPropertyBoolean("pause") == true && mpv.getPropertyDouble("time-pos") != null) {
@@ -358,7 +361,13 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet?) : BaseMPVView(
         mpv?.setOptionString("sub-border-style", subtitlePreferences.borderStyleSubtitles().get().value)
         mpv?.setOptionString("sub-shadow-offset", subtitlePreferences.shadowOffsetSubtitles().get().toString())
         mpv?.setOptionString("sub-pos", subtitlePreferences.subtitlePos().get().toString())
-        mpv?.setOptionString("sub-scale", (subtitlePreferences.subtitleFontScale().get() * portraitSubtitleScale(resources.configuration)).toString())
+        mpv?.setOptionString(
+            "sub-scale",
+            (
+                subtitlePreferences.subtitleFontScale().get() *
+                    portraitSubtitleScale(resources.configuration)
+                ).toString(),
+        )
     }
 }
 
