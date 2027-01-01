@@ -82,6 +82,7 @@ fun TopRightPlayerControls(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val buttonSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall
     Row(
         modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -99,7 +100,7 @@ fun TopRightPlayerControls(
                 icon = Icons.Default.Groups,
                 onClick = onWatchPartyClick,
                 title = stringResource(TLMR.strings.watch_party),
-                horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+                horizontalSpacing = buttonSpacing,
             )
         }
         if (isCastEnabled() && !useGoogleCastButton) {
@@ -124,7 +125,7 @@ fun TopRightPlayerControls(
                 ControlsButton(
                     icon = Icons.AutoMirrored.Filled.Send,
                     onClick = onSendToCastClick,
-                    horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+                    horizontalSpacing = buttonSpacing,
                     enabled = !isSendingToCast,
                 )
             }
@@ -133,27 +134,27 @@ fun TopRightPlayerControls(
             icon = Icons.Default.Subtitles,
             onClick = onSubtitlesClick,
             onLongClick = onSubtitlesLongClick,
-            horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+            horizontalSpacing = buttonSpacing,
         )
         ControlsButton(
             icon = Icons.Default.Audiotrack,
             onClick = onAudioClick,
             onLongClick = onAudioLongClick,
-            horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+            horizontalSpacing = buttonSpacing,
         )
         if (isEpisodeOnline == true) {
             ControlsButton(
                 icon = Icons.Default.HighQuality,
                 onClick = onQualityClick,
                 onLongClick = onQualityClick,
-                horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+                horizontalSpacing = buttonSpacing,
             )
         }
         ControlsButton(
             icon = Icons.Default.MoreVert,
             onClick = onMoreClick,
             onLongClick = onMoreLongClick,
-            horizontalSpacing = if (compact) MaterialTheme.padding.extraSmall else MaterialTheme.padding.mediumSmall,
+            horizontalSpacing = buttonSpacing,
         )
     }
 }
